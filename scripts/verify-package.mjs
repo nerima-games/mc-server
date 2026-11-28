@@ -1,10 +1,11 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { spawn, spawnSync } from "node:child_process"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 
 const SUCCESS_EXIT_STATUS = 0
+const START_TIMEOUT_MS = 20_000
 const root = process.cwd()
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
 const temporaryDirectory = mkdtempSync(join(tmpdir(), "mc-server-package-"))
@@ -50,6 +51,53 @@ try {
     !invalidOptions.stderr.includes("port must be an integer")
   ) {
     throw new Error("the mc-server bin entry did not reject an invalid port")
+  }
+
+  const invalidStateFile = join(temporaryDirectory, "invalid state.json")
+  writeFileSync(invalidStateFile, "{")
+  const invalidState = spawnSync("pnpm", ["start", "--port=0"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, MULTIPLAYER_STATE_FILE: invalidStateFile },
+    shell: process.platform === "win32",
+    timeout: START_TIMEOUT_MS
+  })
+  if (invalidState.error || invalidState.status === SUCCESS_EXIT_STATUS || !invalidState.stderr.includes("invalid multiplayer state JSON")) {
+    throw new Error("the start script did not use the configured state file")
+  }
+
+  const start = spawn("pnpm", ["start", "--port=0"], {
+    cwd: root,
+    detached: process.platform !== "win32",
+    env: { ...process.env, MULTIPLAYER_STATE_FILE: join(temporaryDirectory, "state file.json") },
+    shell: process.platform === "win32",
+    stdio: ["ignore", "pipe", "pipe"]
+  })
+  const startClosed = new Promise((resolve) => start.once("close", resolve))
+  let startOutput = ""
+  try {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`start script did not start: ${startOutput}`)), START_TIMEOUT_MS)
+      start.stdout.on("data", (chunk) => {
+        startOutput += chunk.toString()
+        if (startOutput.includes("multiplayer server listening on")) {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      start.stderr.on("data", (chunk) => { startOutput += chunk.toString() })
+      start.once("error", (error) => { clearTimeout(timer); reject(error) })
+      start.once("exit", (code) => { clearTimeout(timer); reject(new Error(`start script exited ${String(code)}: ${startOutput}`)) })
+    })
+  } finally {
+    if (typeof start.pid === "number" && start.exitCode === null && start.signalCode === null) {
+      if (process.platform === "win32") {
+        spawnSync("taskkill", ["/pid", String(start.pid), "/t", "/f"])
+      } else {
+        process.kill(-start.pid, "SIGTERM")
+      }
+    }
+    await startClosed
   }
 
   run("pnpm", ["pack", "--pack-destination", temporaryDirectory, "--silent"])

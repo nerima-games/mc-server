@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createServer, type RequestListener, type Server as HttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
-import { dirname } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { pathToFileURL } from 'node:url'
 
@@ -169,12 +170,22 @@ const integerOption = (value: string | undefined, fallback: number, name: string
   return parsed
 }
 
+const defaultStateFile = (environment: NodeJS.ProcessEnv): string => {
+  if (process.platform === 'win32') {
+    return join(environment['LOCALAPPDATA'] || join(homedir(), 'AppData', 'Local'), 'mc-server', 'state.json')
+  }
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'mc-server', 'state.json')
+  const stateHome = environment['XDG_STATE_HOME']
+  return join(stateHome && isAbsolute(stateHome) ? stateHome : join(homedir(), '.local', 'state'), 'mc-server', 'state.json')
+}
+
 export const resolveMultiplayerRuntimeOptions = (
   arguments_: ReadonlyArray<string> = process.argv.slice(2),
   environment: NodeJS.ProcessEnv = process.env,
 ): MultiplayerRuntimeOptions => {
   const port = integerOption(valueAfter(arguments_, 'port') ?? environment['MULTIPLAYER_PORT'], 5182, 'port')
   const stateFile = valueAfter(arguments_, 'state-file') ?? environment['MULTIPLAYER_STATE_FILE']
+    ?? defaultStateFile(environment)
   const tlsCert = valueAfter(arguments_, 'tls-cert') ?? environment['MULTIPLAYER_TLS_CERT']
   const tlsKey = valueAfter(arguments_, 'tls-key') ?? environment['MULTIPLAYER_TLS_KEY']
   const allowedOrigins = valueAfter(arguments_, 'allowed-origins') ?? environment['MULTIPLAYER_ALLOWED_ORIGINS']
@@ -186,7 +197,7 @@ export const resolveMultiplayerRuntimeOptions = (
     port,
     worldId: valueAfter(arguments_, 'world') ?? environment['MULTIPLAYER_WORLD'] ?? 'overworld',
     seed: integerOption(valueAfter(arguments_, 'seed') ?? environment['MULTIPLAYER_SEED'], 0, 'seed'),
-    ...(stateFile === undefined ? {} : { stateFile }),
+    stateFile,
     ...(tlsCert === undefined ? {} : { tlsCert }),
     ...(tlsKey === undefined ? {} : { tlsKey }),
     ...(allowedOrigins === undefined ? {} : { allowedOrigins }),
