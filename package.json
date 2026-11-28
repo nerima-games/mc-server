@@ -38,6 +38,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.build.json --pretty false && tsc -p tsconfig.test.json --pretty false",
     "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.release.json --pretty false",
+    "start": "node dist/apps/multiplayer-server/main.js",
     "lint": "oxlint --deny-warnings src apps test scripts && ast-grep scan",
     "lint:fix": "oxlint --fix src apps test scripts",
     "test": "vitest run",
