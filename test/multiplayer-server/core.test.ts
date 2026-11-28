@@ -236,7 +236,14 @@ describe('authoritative multiplayer server core', () => {
       players: [{ player: 'alice', name: 'Alice' }],
     })
 
+    expect(messages(aliceFrames).filter((message) => message._tag === 'WorldInfo')).toEqual([
+      { _tag: 'WorldInfo', world: 'world-1', seed: 42 },
+    ])
     expect(fixture.receive('socket-b', join('bob', 'Bob')).accepted).toBe(true)
+    expect(messages(bobFrames).filter((message) => message._tag === 'WorldInfo')).toEqual([
+      { _tag: 'WorldInfo', world: 'world-1', seed: 42 },
+    ])
+    expect(messages(aliceFrames).filter((message) => message._tag === 'WorldInfo')).toHaveLength(1)
     expect(messages(bobFrames)[0]).toMatchObject({
       _tag: 'WorldSnapshot',
       players: [{ player: 'alice' }, { player: 'bob' }],
