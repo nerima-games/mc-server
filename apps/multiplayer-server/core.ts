@@ -4957,6 +4957,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       for (const frame of brewingFrames) client.send(frame)
       client.send(effectsFrame.success)
       sendSleep(client, { _tag: 'SleepSnapshot', snapshot: sleepSnapshot })
+      sendMessage(client, { _tag: 'WorldInfo', world: worldId, seed: options.seed })
       const authoritativeJoin = { ...message, at: authoritativeAt }
       broadcast(authoritativeJoin, clientId)
       sendWither(client, witherSnapshot())

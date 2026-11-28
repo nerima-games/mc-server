@@ -323,6 +323,7 @@ describe('multiplayer WebSocket runtime', () => {
     const socket = await connect(runtime)
     await authenticate(socket, 'runtime-player')
     const snapshotPromise = nextMessage(socket)
+    const worldInfoPromise = nextMessageWithTag(socket, 'WorldInfo')
     socket.send(encode({
       _tag: 'PlayerJoin',
       player: 'runtime-player' as PlayerId,
@@ -330,6 +331,7 @@ describe('multiplayer WebSocket runtime', () => {
       at: { x: 2, y: 64, z: 3 },
     }))
     const snapshot = await snapshotPromise
+    await expect(worldInfoPromise).resolves.toEqual({ _tag: 'WorldInfo', world: 'runtime-world', seed: 73 })
     socket.close()
 
     expect(snapshot).toMatchObject({
