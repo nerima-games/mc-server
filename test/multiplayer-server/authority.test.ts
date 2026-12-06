@@ -22,7 +22,7 @@ import {
   SKELETON_ATTACK_DAMAGE, SKELETON_ATTACK_INTERVAL_TICKS, stepEcosystemMob,
 } from '@nerima-games/mx-gameplay'
 import { Effect, Option, Result, Schema } from 'effect'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   makeMultiplayerServerCore,
@@ -252,6 +252,9 @@ const wholeStateAfterObserverJoins = (fixture: ReturnType<typeof makeFixture>): 
   if (state === undefined || rest.length > 0) throw new Error('an observer join persists the state exactly once')
   return state
 }
+
+// CI coverage measured the chained herd test at 2.56–4.0 s, near Vitest's 5 s default.
+vi.setConfig({ testTimeout: 20_000 })
 
 describe('multiplayer server authoritative state', () => {
   it('resolves bow charge, arrow consumption, and projectile damage on the server', () => {
@@ -3586,7 +3589,6 @@ describe('multiplayer server authoritative state', () => {
     })
   })
 
-  // Coverage with this 29-cow roster exceeded Vitest's 5 s default (measured 4.5–5.8 s).
   it('moves every cow as one roster plan computes when their windows together exceed the chunk store', () => {
     // R-SV3b's layout: 29 cows 64 blocks apart need 9 chunks each, 261 in all, more than the store keeps resident.
     const cows = cowsAt(Array.from({ length: 29 }, (_, index) => ({ x: 64 * index, y: 64, z: 8 })))
@@ -3596,7 +3598,7 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
 
     expectPlannedPositions(fixture.persisted.at(-1)?.entities, plannedRoster(pastureWithEdits, cows.planned, [1]))
-  }, 20_000)
+  })
 
   it('plans a chained herd as one roster when its windows exceed the chunk store', () => {
     // R-SV3b's layout: 83 cows 16 blocks apart chain 255 chunks, and the last cow adds 3 more. Loading the 258 chunks

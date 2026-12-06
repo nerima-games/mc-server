@@ -6,7 +6,7 @@ import { brewingStateFromWire, brewingStateToWire } from '@nerima-games/mx-multi
 import { LegacyItemStackSchema, validateBrewingSnapshot } from '@nerima-games/mc-sim'
 import { Result, Schema } from 'effect'
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { MultiplayerServerState } from '../../apps/multiplayer-server/core'
 import { loadServerState, writeServerState } from '../../apps/multiplayer-server/main'
@@ -87,6 +87,9 @@ const expectSinglePlayerMigration = (old: unknown, migrated: ReturnType<typeof m
   }
 }
 
+// CI Verify recorded a migration timeout at 5.005 s; the same test normally took 1.05–1.34 s.
+vi.setConfig({ testTimeout: 20_000 })
+
 describe.each([1, 2])('format %s to format 3 migration', (format) => {
   const envelope = { format, worldId, seed }
   it.each(oldShapes)('migrates $name through the file reader and preserves it after writing', async ({ name, old, wire }) => {
@@ -133,7 +136,6 @@ describe.each([1, 2])('format %s to format 3 migration', (format) => {
     expect(await readFile(path, 'utf8')).toBe(source)
   })
 
-  // Coverage with real file round trips measured 3.8–4.9 s for these migrations, near Vitest's 5 s default.
   it('matches single-player migration and preserves generated legacy brewing shapes through real file round trips', async () => {
     const path = join(migrationDirectory, `format-${String(format)}-property.json`)
     await fc.assert(fc.asyncProperty(
@@ -173,7 +175,7 @@ describe.each([1, 2])('format %s to format 3 migration', (format) => {
         expect(await loadServerState(path, worldId, seed)).toEqual(Result.succeed(loaded))
       },
     ))
-  }, 20_000)
+  })
 })
 
 describe('format 3 state validation', () => {

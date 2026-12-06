@@ -128,6 +128,9 @@ describe('latest multiplayer state persistence', () => {
   })
 })
 
+// CI Verify measured the arbitrary container components test at 2.63–3.99 s, near Vitest's 5 s default.
+vi.setConfig({ testTimeout: 20_000 })
+
 describe('multiplayer state file round trip', () => {
   const worldId = 'round-trip-world'
   const seed = 7
