@@ -3631,6 +3631,7 @@ describe('multiplayer server authoritative state', () => {
     expectPlannedPositions(fixture.persisted.at(-1)?.entities, plannedRoster(pastureWithEdits, cows.planned, [1, 2]))
   })
 
+  // Coverage instrumentation pushes this 29-cow roster past Vitest's 5 s default (measured 2.8 s here, over 5 s on CI).
   it('plans with a saved edit inside a herd whose windows exceed the chunk store', () => {
     // Saved edits that remove the floor under cow-1, in a layout whose 261 chunks overflow the LRU store while they
     // load. At simulation tick 1 the planner starts at cow-1, so it moves cow-1 in the first game tick.
@@ -3645,7 +3646,7 @@ describe('multiplayer server authoritative state', () => {
     // The edits reach cow-1's plan: on the bare floor it stays at y = 64, and here it starts to fall.
     expect(plannedRoster(pastureWithEdits, cows.planned, [1]).get('cow-1')?.y).toBe(64)
     expect(fixture.persisted.at(-1)?.entities?.[1]?.at.y).toBeLessThan(64)
-  })
+  }, 20_000)
 
   // R-SV3b's input: a cow on a stone floor with no saved edits, two blocks from where a player may stand.
   const fleeState = (): MultiplayerServerState => ({
@@ -3727,6 +3728,7 @@ describe('multiplayer server authoritative state', () => {
     expect(wholeStateAfterObserverJoins(fixture)).toEqual(wholeStateAfterObserverJoins(untouched))
   })
 
+  // The same coverage overhead applies to this test's two runs of 3000 ms of world ticks.
   it('plans passive movement over the player-edited cells the core reads', () => {
     const run = (placeWall: boolean) => {
       const fixture = makeFixture(pastureState(), pastureJoinAt, 'normal', { chunkSource: pastureTerrain })
@@ -3751,7 +3753,7 @@ describe('multiplayer server authoritative state', () => {
     expect(open.y).toBe(64)
     expect(walled.y).toBe(65)
     expect(walled).not.toEqual(open)
-  })
+  }, 20_000)
 
   it('applies hostile mob attacks to the nearest player and preserves cooldown state', () => {
     const fixture = makeFixture({
