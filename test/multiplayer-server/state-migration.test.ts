@@ -133,6 +133,7 @@ describe.each([1, 2])('format %s to format 3 migration', (format) => {
     expect(await readFile(path, 'utf8')).toBe(source)
   })
 
+  // Coverage with real file round trips measured 3.8–4.9 s for these migrations, near Vitest's 5 s default.
   it('matches single-player migration and preserves generated legacy brewing shapes through real file round trips', async () => {
     const path = join(migrationDirectory, `format-${String(format)}-property.json`)
     await fc.assert(fc.asyncProperty(
@@ -172,7 +173,7 @@ describe.each([1, 2])('format %s to format 3 migration', (format) => {
         expect(await loadServerState(path, worldId, seed)).toEqual(Result.succeed(loaded))
       },
     ))
-  })
+  }, 20_000)
 })
 
 describe('format 3 state validation', () => {

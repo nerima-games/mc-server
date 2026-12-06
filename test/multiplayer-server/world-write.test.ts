@@ -310,6 +310,7 @@ describe('coordinator-backed multiplayer block writes', () => {
     expect(Effect.runSync(fixture.worldWrite.coordinator.revision)).toBe(4)
   })
 
+  // Coverage with 256 chunk loads exceeded Vitest's 5 s default (measured 6.8–7.2 s).
   it('restores committed edits after ChunkStore eviction and a state-file round trip', async () => {
     const source: ChunkSource = (coord) => Effect.succeed({
       coord,
@@ -342,7 +343,7 @@ describe('coordinator-backed multiplayer block writes', () => {
       _tag: 'Block', block: LOG, state: { axis: 'x' },
     })
     expect(restored.core.snapshot().blocks).toContainEqual(expect.objectContaining({ world: WORLD, at: P, block: 'oak_log' }))
-  })
+  }, 20_000)
 
   it('commits falling sand as one batch after its support is broken', () => {
     const fixture = makeFixture({
@@ -674,6 +675,7 @@ describe('coordinator-backed multiplayer block writes', () => {
     commit.mockRestore()
   })
 
+  // Coverage with generated place/break sequences exceeded Vitest's 5 s default (measured 6.0–6.5 s).
   it('keeps the stored block and delta revision consistent across arbitrary place/break sequences', () => {
     fc.assert(fc.property(fc.array(fc.boolean()), (placements) => {
       const fixture = makeFixture()
@@ -697,5 +699,5 @@ describe('coordinator-backed multiplayer block writes', () => {
         )
       }
     }))
-  })
+  }, 20_000)
 })
