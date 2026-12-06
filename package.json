@@ -56,7 +56,7 @@
     "@nerima-games/mx-multiplayer": "0.18.0",
     "@nerima-games/mx-redstone": "0.7.1",
     "effect": "4.0.5",
-    "ws": "8.22.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@changesets/changelog-github": "1.0.1",
