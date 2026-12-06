@@ -22,7 +22,7 @@ import {
   SKELETON_ATTACK_DAMAGE, SKELETON_ATTACK_INTERVAL_TICKS, stepEcosystemMob,
 } from '@nerima-games/mx-gameplay'
 import { Effect, Option, Result, Schema } from 'effect'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   makeMultiplayerServerCore,
@@ -252,6 +252,9 @@ const wholeStateAfterObserverJoins = (fixture: ReturnType<typeof makeFixture>): 
   if (state === undefined || rest.length > 0) throw new Error('an observer join persists the state exactly once')
   return state
 }
+
+// CI coverage measured the chained herd test at 2.56–4.0 s, near Vitest's 5 s default.
+vi.setConfig({ testTimeout: 20_000 })
 
 describe('multiplayer server authoritative state', () => {
   it('resolves bow charge, arrow consumption, and projectile damage on the server', () => {

@@ -168,6 +168,9 @@ const makeBoundaryExplosion = (dimension: 'overworld' | 'end' = 'overworld', cha
   return { fixture, loaded, center, untouched, terrain }
 }
 
+// CI measured the chunk eviction round trip at 0.924 s in Verify and 3.935 s with coverage.
+vi.setConfig({ testTimeout: 20_000 })
+
 describe('coordinator-backed multiplayer block writes', () => {
   afterEach(() => vi.restoreAllMocks())
   it('establishes a coordinator revision baseline that the real client reducer accepts before deltas and resync', () => {

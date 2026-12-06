@@ -6,7 +6,7 @@ import { brewingStateFromWire, brewingStateToWire } from '@nerima-games/mx-multi
 import { LegacyItemStackSchema, validateBrewingSnapshot } from '@nerima-games/mc-sim'
 import { Result, Schema } from 'effect'
 import fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { MultiplayerServerState } from '../../apps/multiplayer-server/core'
 import { loadServerState, writeServerState } from '../../apps/multiplayer-server/main'
@@ -86,6 +86,9 @@ const expectSinglePlayerMigration = (old: unknown, migrated: ReturnType<typeof m
     if (normalized._tag === 'Valid') expect(migrated.success).toEqual(normalized.state)
   }
 }
+
+// CI Verify recorded a migration timeout at 5.005 s; the same test normally took 1.05–1.34 s.
+vi.setConfig({ testTimeout: 20_000 })
 
 describe.each([1, 2])('format %s to format 3 migration', (format) => {
   const envelope = { format, worldId, seed }
