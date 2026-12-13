@@ -538,6 +538,73 @@ describe('authoritative multiplayer server core', () => {
     })
   })
 
+  it('removes a player only once when leave is followed by disconnect', () => {
+    const fixture = makeFixture()
+    fixture.connect('socket-a')
+    const bobFrames = fixture.connect('socket-b')
+    fixture.receive('socket-a', join('alice'))
+    fixture.receive('socket-b', join('bob'))
+    bobFrames.length = 0
+
+    expect(fixture.receive('socket-a', { _tag: 'PlayerLeave', player: playerId('alice') }).accepted).toBe(true)
+    expect(fixture.receive('socket-a', { _tag: 'PlayerLeave', player: playerId('alice') })).toEqual({ accepted: false, reason: 'join-required' })
+    expect(Result.isSuccess(fixture.server.disconnect('socket-a'))).toBe(true)
+    expect(Result.isSuccess(fixture.server.disconnect('socket-a'))).toBe(true)
+    expect(messages(bobFrames)).toEqual([expect.objectContaining({ _tag: 'PlayerLeave', player: 'alice' })])
+    expect(fixture.server.snapshot().players.map((player) => player.player)).toEqual(['bob'])
+  })
+
+  it('keeps same-named players distinct when one leaves during reconnection', () => {
+    const fixture = makeFixture()
+    const aliceFrames = fixture.connect('socket-a')
+    fixture.connect('socket-b')
+    expect(fixture.receive('socket-a', join('alice', 'Alex')).accepted).toBe(true)
+    expect(fixture.receive('socket-b', join('bob', 'Alex')).accepted).toBe(true)
+    fixture.server.disconnect('socket-b')
+    const reconnectFrames = fixture.connect('socket-b2')
+    aliceFrames.length = 0
+
+    expect(fixture.receive('socket-a', { _tag: 'PlayerLeave', player: playerId('alice') }).accepted).toBe(true)
+    expect(fixture.receive('socket-b2', join('bob', 'Alex')).accepted).toBe(true)
+    expect(messages(reconnectFrames)[0]).toMatchObject({ _tag: 'WorldSnapshot', players: [{ player: 'bob', name: 'Alex' }] })
+    expect(fixture.server.snapshot().players.map((player) => player.player)).toEqual(['bob'])
+    expect(fixture.receive('socket-b2', { _tag: 'Chat', player: playerId('alice'), text: 'wrong identity' })).toEqual({ accepted: false, reason: 'identity-spoof' })
+    expect(messages(aliceFrames).filter((message) => message._tag === 'PlayerJoin')).toEqual([])
+  })
+
+  it('resumes from the current snapshot after disconnecting during synchronization', () => {
+    const fixture = makeFixture()
+    fixture.connect('socket-a')
+    expect(fixture.receive('socket-a', join('alice')).accepted).toBe(true)
+    const at = { x: 2, y: 65, z: 3 }
+    expect(fixture.receive('socket-a', {
+      _tag: 'BlockPlace', player: playerId('alice'), world: worldId('world-1'), at, block: 'stone', state: DEFAULT_BLOCK_STATE,
+    }).accepted).toBe(true)
+    const firstFrames: Array<WireText> = []
+    let sent = 0
+    expect(fixture.server.connect('socket-b', (wire) => { sent += 1; if (sent === 1) firstFrames.push(wire) })).toBe(true)
+    expect(fixture.receive('socket-b', join('bob')).accepted).toBe(true)
+    expect(messages(firstFrames)[0]).toMatchObject({ _tag: 'WorldSnapshot', revision: 1, blocks: [{ at, block: 'stone' }] })
+    expect(sent).toBeGreaterThan(1)
+    expect(Result.isSuccess(fixture.server.disconnect('socket-b'))).toBe(true)
+    const sentBefore = sent
+    expect(fixture.receive('socket-a', { _tag: 'BlockBreak', player: playerId('alice'), world: worldId('world-1'), at }).accepted).toBe(true)
+    expect(sent).toBe(sentBefore)
+    const reconnectFrames = fixture.connect('socket-b2')
+    expect(fixture.receive('socket-b2', join('bob')).accepted).toBe(true)
+    expect(messages(reconnectFrames)[0]).toMatchObject({ _tag: 'WorldSnapshot', revision: 2, blocks: [{ at, block: null }] })
+    reconnectFrames.length = 0
+    expect(fixture.receive('socket-a', {
+      _tag: 'BlockPlace', player: playerId('alice'), world: worldId('world-1'), at, block: 'stone', state: DEFAULT_BLOCK_STATE,
+    }).accepted).toBe(true)
+    expect(messages(reconnectFrames)).toContainEqual({
+      _tag: 'ReplicatedWorldDelta', world: worldId('world-1'), revision: 3, changes: [],
+      blockChanges: [{ dimension: 'overworld', position: at, before: AIR_BLOCK_ID, after: STONE_BLOCK, beforeState: DEFAULT_BLOCK_STATE, afterState: DEFAULT_BLOCK_STATE }],
+    })
+    expect(fixture.server.snapshot()).toMatchObject({ revision: 3, blocks: [{ at, block: 'stone' }] })
+    expect(fixture.persisted.at(-1)).toMatchObject({ revision: 3, blocks: [{ at, block: 'stone' }] })
+  })
+
   it('restores the last authoritative position after disconnect and reconnect', () => {
     const fixture = makeFixture()
     fixture.connect('socket-a')
