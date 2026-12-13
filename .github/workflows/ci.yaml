@@ -36,6 +36,8 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      status_checks: ${{ steps.suite-count.outputs.status_checks }}
 
     steps:
       - name: Checkout
@@ -80,7 +82,11 @@ jobs:
           fi
 
       - name: Coverage
-        run: nix develop --command pnpm test:coverage
+        run: nix develop --command pnpm test:coverage --reporter=json --outputFile=vitest-report.json
+
+      - name: Count unit test suites
+        id: suite-count
+        run: nix develop --command node --experimental-strip-types scripts/status/suite-count.ts vitest-report.json >> "$GITHUB_OUTPUT"
 
       - name: Verify package boundary
         run: nix develop --command pnpm package:verify
@@ -95,3 +101,28 @@ jobs:
           name: coverage
           path: coverage/
           retention-days: 7
+
+  status:
+    needs: ci
+    if: ${{ github.ref == 'refs/heads/main' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write status checks
+        env:
+          STATUS_CHECKS: ${{ needs.ci.outputs.status_checks }}
+        run: printf '%s\n' "${STATUS_CHECKS:-[]}" > status-checks.json
+
+      - name: Publish status
+        uses: nerima-games/mc-compose/.github/actions/status-publish@cae54a6f4d54f2f2ac30c44508d6259a02f12f28
+        with:
+          workflow: ci
+          checks-file: status-checks.json
