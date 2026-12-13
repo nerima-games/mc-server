@@ -257,6 +257,39 @@ const wholeStateAfterObserverJoins = (fixture: ReturnType<typeof makeFixture>): 
 vi.setConfig({ testTimeout: 20_000 })
 
 describe('multiplayer server authoritative state', () => {
+  it('clears a bow draw when a player leaves before disconnecting', () => {
+    let now = 0
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'bow', count: 1 }, { item: 'arrow', count: 2 }], selectedSlot: 0 } }],
+    }, undefined, 'normal', { now: () => now })
+
+    expect(fixture.receive({
+      _tag: 'BowUseCommand', commandId: commandId('draw-before-leave'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'start',
+    }).accepted).toBe(true)
+    expect(fixture.receive({ _tag: 'PlayerLeave', player: playerId('alice') }).accepted).toBe(true)
+    expect(Result.isSuccess(fixture.server.disconnect('socket-a'))).toBe(true)
+    now = 1_000
+    expect(fixture.server.connect('socket-a', (wire) => fixture.sent.push(wire))).toBe(true)
+    expect(fixture.receive({
+      _tag: 'PlayerJoin', player: playerId('alice'), name: playerName('Alice'), at: { x: 0, y: 64, z: 0 },
+    }).accepted).toBe(true)
+    fixture.sent.length = 0
+    fixture.persisted.length = 0
+
+    expect(fixture.receive({
+      _tag: 'BowUseCommand', commandId: commandId('release-after-rejoin'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'release',
+    })).toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'AuthoritativeCommandRejected', commandId: 'release-after-rejoin', reason: 'invalid-command',
+    }))
+    expect(messages(fixture.sent).some((message) => message._tag === 'EntitySpawnDelta' || message._tag === 'PlayerInventoryDelta')).toBe(false)
+    expect(fixture.persisted).toEqual([])
+    expect(fixture.server.snapshot().revision).toBe(4)
+  })
+
   it('resolves bow charge, arrow consumption, and projectile damage on the server', () => {
     let now = 0
     const state = initialState()
