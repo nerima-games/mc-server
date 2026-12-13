@@ -4115,6 +4115,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const playerId = client.playerId
     if (playerId === null) return
     client.playerId = null
+    bowDrawStartedAt.delete(playerId)
     fishingSessions.delete(playerId)
     movementBudgets.delete(playerId)
     players.delete(playerId)
@@ -5299,7 +5300,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     removePlayer(clientId, client)
     clients.delete(clientId)
     if (playerId === null) return Result.succeed(undefined)
-    bowDrawStartedAt.delete(playerId)
     const events = sleepAuthority.disconnect(playerId)
     return publishSleepEvents(sleepAuthority.snapshot().revision, events)
   }
@@ -5326,7 +5326,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       enchantments: transferEnchantments(playerId),
     }
     removePlayer(clientId, client)
-    bowDrawStartedAt.delete(playerId)
     const sleepEvents = sleepAuthority.disconnect(playerId)
     // revisionAfter(1) succeeded above, and nothing has advanced the revision since.
     Result.getOrThrow(publishSleepEvents(sleepAuthority.snapshot().revision, sleepEvents))
