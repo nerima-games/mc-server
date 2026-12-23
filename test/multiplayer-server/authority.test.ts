@@ -3178,7 +3178,10 @@ describe('multiplayer server authoritative state', () => {
 
   it('rejects eating a food the selected slot does not hold', () => {
     const { fixture, result } = eatPotatoWith(1)
-    expect(result).toEqual({ accepted: false, reason: 'insufficient-items' })
+    expect(result).toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(messages(fixture.sent)).toEqual([
+      expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', reason: 'insufficient-items' }),
+    ])
     expect(fixture.persisted).toEqual([])
   })
 
