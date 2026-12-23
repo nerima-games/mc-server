@@ -2647,8 +2647,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       case 'dead':
         return { accepted: false, reason: 'invalid-command' }
       case 'consume': {
-        const slot = inventory.slots.findIndex((stack) => stack?.item === held)
-        if (slot < 0) return { accepted: false, reason: 'insufficient-items' }
+        const slot = inventory.selectedSlot
+        if (inventory.slots[slot]?.item !== held) return { accepted: false, reason: 'insufficient-items' }
         const { foodPoints, saturationModifier } = food.success
         return {
           accepted: true,

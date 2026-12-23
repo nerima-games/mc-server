@@ -3073,7 +3073,7 @@ describe('multiplayer server authoritative state', () => {
       ...state,
       inventories: [{
         player: playerId('alice'),
-        state: { slots: [...state.inventories[0]!.state.slots, { item: 'golden_apple', count: 1 }], selectedSlot: 0 },
+        state: { slots: [...state.inventories[0]!.state.slots, { item: 'golden_apple', count: 1 }], selectedSlot: state.inventories[0]!.state.slots.length },
       }],
     })
     fixture.sent.length = 0
@@ -3125,7 +3125,7 @@ describe('multiplayer server authoritative state', () => {
       ...state,
       inventories: [{
         player: playerId('alice'),
-        state: { slots: [...state.inventories[0]!.state.slots, { item: 'potato', count: 2 }], selectedSlot: 0 },
+        state: { slots: [...state.inventories[0]!.state.slots, { item: 'potato', count: 2 }], selectedSlot: state.inventories[0]!.state.slots.length },
       }],
     })
     fixture.sent.length = 0
@@ -3146,6 +3146,40 @@ describe('multiplayer server authoritative state', () => {
         state: expect.objectContaining({ slots: expect.arrayContaining([{ item: 'potato', count: 1 }]) }),
       }),
     ])
+  })
+
+  const eatPotatoWith = (selectedSlot: number) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{
+        player: playerId('alice'),
+        state: { slots: [{ item: 'potato', count: 2 }, { item: 'stone', count: 1 }, { item: 'potato', count: 5 }], selectedSlot },
+      }],
+    })
+    fixture.sent.length = 0
+    const result = fixture.receive({
+      _tag: 'PlayerVitalsCommand',
+      commandId: commandId('eat-selected'),
+      player: playerId('alice'),
+      world: worldId('world-1'),
+      expectedRevision: 4,
+      action: { _tag: 'eat', item: 'potato' },
+    })
+    return { fixture, result }
+  }
+
+  it('consumes food from the selected slot, not the first slot holding it', () => {
+    const { fixture, result } = eatPotatoWith(2)
+    expect(result.accepted).toBe(true)
+    expect(fixture.persisted.at(-1)?.inventories[0]?.state.slots.slice(0, 3)).toEqual([
+      { item: 'potato', count: 2 }, { item: 'stone', count: 1 }, { item: 'potato', count: 4 },
+    ])
+  })
+
+  it('rejects eating a food the selected slot does not hold', () => {
+    const { fixture, result } = eatPotatoWith(1)
+    expect(result).toEqual({ accepted: false, reason: 'insufficient-items' })
+    expect(fixture.persisted).toEqual([])
   })
 
   it('rejects client world changes while updating containers, furnaces, and persistent state', () => {
