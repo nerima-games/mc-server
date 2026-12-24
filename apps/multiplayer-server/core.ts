@@ -979,7 +979,7 @@ type HungerPlan =
       consumedSlot: number | undefined
       effects: ReadonlyArray<StatusEffectApplication>
     }>
-const DEFAULT_TIME_WEATHER: TimeWeatherState = { timeOfDay: 6_000, weather: 'clear' }
+const DEFAULT_TIME_WEATHER: TimeWeatherState = { timeOfDay: 0, weather: 'clear' }
 const DEFAULT_WEATHER_CLOCK: WeatherClockState = {
   remainingSecs: INITIAL_WEATHER.remainingSecs,
   seed: DEFAULT_ROLL_SEED,
