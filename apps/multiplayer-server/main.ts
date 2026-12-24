@@ -589,7 +589,7 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
     revision,
     inventories: state['inventories'] === undefined ? [] : state['inventories'],
     vitals: state['vitals'] === undefined ? [] : state['vitals'],
-    timeWeather: state['timeWeather'] === undefined ? { timeOfDay: 6_000, weather: 'clear' } : state['timeWeather'],
+    timeWeather: state['timeWeather'] === undefined ? { timeOfDay: 0, weather: 'clear' } : state['timeWeather'],
     containers: containers.map((container) => ({
       ...container,
       slots: container.slots.map((stack) => stack === null ? null : ({

@@ -195,6 +195,15 @@ describe('multiplayer state file round trip', () => {
     if (Result.isFailure(loaded)) expect(loaded.failure).toMatchObject({ _tag: tag })
   })
 
+  it('loads a state file without a saved time at sunrise', async () => {
+    const stateFile = join(await mkdtemp(join(tmpdir(), 'mc-compose-no-time-')), 'state.json')
+    await writeFile(stateFile, JSON.stringify({ format: 1, worldId, seed, state: { revision: 0, blocks: [] } }), 'utf8')
+
+    const loaded = Result.getOrThrow(await loadServerState(stateFile, worldId, seed))
+
+    expect(loaded?.timeWeather).toEqual({ timeOfDay: 0, weather: 'clear' })
+  })
+
   it('reads back every category the writer persists, including levers, the ender dragon encounter, brewing stands, status effects, anvil names, and enchantments', async () => {
     const stateFile = join(await mkdtemp(join(tmpdir(), 'mc-compose-round-trip-')), 'state.json')
     const written = fullyPopulatedState()

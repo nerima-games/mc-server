@@ -172,6 +172,25 @@ const wholeStateAfterObserverJoins = (fixture: ReturnType<typeof makeFixture>): 
 }
 
 describe('authoritative multiplayer server core', () => {
+  it('starts a world without saved state at sunrise', () => {
+    const server = Result.getOrThrow(makeMultiplayerServerCore({
+      worldId: 'world-1',
+      seed: 42,
+      allowedBlocks: new Set(['stone']),
+      spawnAt: { x: 0, y: 64, z: 0 },
+      chunkSource: airTerrain,
+      parts: makeMultiplayerServerCoreParts(),
+    }))
+
+    const frames: Array<WireText> = []
+    expect(server.connect('socket-a', (wire) => frames.push(wire))).toBe(true)
+    server.receive('socket-a', frame(join('alice')))
+
+    expect(messages(frames)).toContainEqual(expect.objectContaining({
+      _tag: 'AuthoritativeSnapshot', timeWeather: { timeOfDay: 0, weather: 'clear' },
+    }))
+  })
+
   it('validates a loaded chunk edit the same way whichever cell of the chunk is read', () => {
     const server = Result.getOrThrow(makeMultiplayerServerCore({
       worldId: 'world-1',
