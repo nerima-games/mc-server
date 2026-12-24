@@ -718,7 +718,7 @@ describe('authoritative multiplayer server core', () => {
       events: expect.arrayContaining([{ _tag: 'NightSkipped', sleeping: 1, required: 1 }]),
     }))
     expect(messages(aliceFrames)).toContainEqual({
-      _tag: 'WorldTimeWeatherDelta', world: 'world-1', revision: 1, state: { timeOfDay: 6_000, weather: 'clear' },
+      _tag: 'WorldTimeWeatherDelta', world: 'world-1', revision: 1, state: { timeOfDay: 0, weather: 'clear' },
     })
     expect(fixture.server.snapshot().revision).toBe(1)
   })
@@ -771,9 +771,21 @@ describe('authoritative multiplayer server core', () => {
       _tag: 'WorldTimeWeatherDelta',
       world: 'world-1',
       revision: 1,
-      state: { timeOfDay: 6_000, weather: 'clear' },
+      state: { timeOfDay: 0, weather: 'clear' },
     })
     expect(fixture.server.snapshot().revision).toBe(1)
+
+    aliceFrames.length = 0
+    fixture.receiveSleep('socket-a', {
+      _tag: 'SleepCommand',
+      command: {
+        _tag: 'EnterSleep', actor: playerId('alice'), session: 'alice', requestId: 'sleep-again',
+        expectedRevision: 1, clientTick: 21, bed: { x: 0, y: 64, z: 1 },
+      },
+    })
+    expect(sleepMessages(aliceFrames)).toContainEqual(expect.objectContaining({
+      _tag: 'SleepCommandResult', result: expect.objectContaining({ accepted: false, reason: 'not-sleep-time' }),
+    }))
   })
 
   it('rejects a Wither command without throwing once the Wither revision reaches the largest safe integer', () => {
