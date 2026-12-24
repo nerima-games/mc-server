@@ -1682,7 +1682,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (!events.some((event) => event._tag === 'NightSkipped')) return Result.succeed(undefined)
     const advanced = advanceRevision()
     if (Result.isFailure(advanced)) return Result.fail(advanced.failure)
-    timeWeather = { timeOfDay: 6_000, weather: 'clear' }
+    timeWeather = { timeOfDay: 0, weather: 'clear' }
     notifyStateChanged()
     broadcast({ _tag: 'WorldTimeWeatherDelta', world: worldId, revision, state: { ...timeWeather } })
     return Result.succeed(undefined)
