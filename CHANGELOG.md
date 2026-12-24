@@ -1,5 +1,23 @@
 # @nerima-games/mc-server
 
+## 0.3.1
+
+### Patch Changes
+
+- Update `ws` from 8.22.0 to 8.23.1 for GHSA-37g9-w4hg-h9qr: automatic pong responses were unbounded, so a peer could exhaust the process memory.
+
+- Eating now takes the food from the player's selected slot instead of the first slot holding it. An eat command for a food the selected slot does not hold is rejected with `insufficient-items`.
+
+- Clear an unfinished bow draw when a player leaves.
+
+- Send the world seed to clients when they join.
+
+- Persist CLI state to an OS-specific default path and add a start script.
+
+- A skipped night now wakes players at sunrise (tick 0). It advanced the clock to tick 6000, which is noon.
+
+- A world without a saved time now starts at sunrise (tick 0) instead of noon.
+
 ## 0.3.0
 
 ### Minor Changes
