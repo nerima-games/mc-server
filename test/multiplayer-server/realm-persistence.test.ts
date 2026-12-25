@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 
 import type { MultiplayerServerState } from '../../apps/multiplayer-server/core'
-import { loadServerState, startMultiplayerServer, type MultiplayerRuntime } from '../../apps/multiplayer-server/main'
+import { loadServerState, startMultiplayerServer, writeServerState, type MultiplayerRuntime } from '../../apps/multiplayer-server/main'
 import { createRealmPersistence, type Realm } from '../../apps/multiplayer-server/realm-persistence'
 import { replicatedOwners } from './codec'
 
@@ -52,26 +52,24 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-const savedRealm = (worldId: string, held?: Readonly<{ item: string; sequence?: number }>) => JSON.stringify({
-  format: 3,
-  worldId,
-  seed: 73,
-  state: {
-    revision: 0, blocks: [], timeWeather: { timeOfDay: 6000, weather: 'clear' }, containers: [], furnaces: [], villagerTrades: [],
-    inventories: held === undefined ? [] : [{ player, state: { slots: [{ item: held.item, count: 3 }], selectedSlot: 0 } }],
-    vitals: held === undefined ? [] : [{ player, state: { health: 7, hunger: 17, experience: 0 } }],
-    playerPositions: held === undefined || worldId === 'overworld' ? [] : [{ player, at: { x: 4, y: 200, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 } }],
-    ...(held?.sequence === undefined ? {} : { playerSequences: [{ player, sequence: held.sequence }] }),
-  },
+const savedRealm = (held?: Readonly<{ item: 'stone' | 'dirt'; sequence?: number; at?: MultiplayerServerState['blocks'][number]['at'] }>): MultiplayerServerState => ({
+  revision: 0, blocks: [], timeWeather: { timeOfDay: 6000, weather: 'clear' }, containers: [], furnaces: [], villagerTrades: [],
+  inventories: held === undefined ? [] : [{ player, state: { slots: [{ item: held.item, count: 3 }], selectedSlot: 0 } }],
+  vitals: held === undefined ? [] : [{ player, state: { health: 7, hunger: 17, experience: 0 } }],
+  playerPositions: held?.at === undefined ? [] : [{ player, at: held.at, facing: { yawRadians: 0, pitchRadians: 0 } }],
+  ...(held?.sequence === undefined ? {} : { playerSequences: [{ player, sequence: held.sequence }] }),
 })
 
-const makeSaves = async (saves: Readonly<Record<string, string>>): Promise<string> => {
+const makeSaves = async (saves: Readonly<Partial<Record<'overworld' | 'nether' | 'end', MultiplayerServerState>>>): Promise<string> => {
   const directory = await mkdtemp(join(tmpdir(), 'mc-server-realms-'))
   directories.push(directory)
   await writeFile(join(directory, 'claims.json'), JSON.stringify({
     format: 1, players: { [player]: createHash('sha256').update(secret).digest('hex') },
   }), 'utf8')
-  for (const [suffix, save] of Object.entries(saves)) await writeFile(join(directory, `state.json${suffix}`), save, 'utf8')
+  for (const [world, save] of Object.entries(saves)) {
+    const path = join(directory, world === 'overworld' ? 'state.json' : `state.json.${world}`)
+    Result.getOrThrow(await writeServerState(path, world, 73, save))
+  }
   return directory
 }
 
@@ -140,8 +138,8 @@ describe('a player held by the saves of two realms', () => {
   it('joins the realm the player moved to last', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const directory = await makeSaves({
-      '.nether': savedRealm('nether', { item: 'stone', sequence: 1 }),
-      '.end': savedRealm('end', { item: 'dirt', sequence: 2 }),
+      nether: savedRealm({ item: 'stone', sequence: 1, at: { x: 4, y: 200, z: 0 } }),
+      end: savedRealm({ item: 'dirt', sequence: 2, at: { x: 4, y: 200, z: 0 } }),
     })
     const { authority } = await joinServer(await start(directory))
     expect(authority.world).toBe('end')
@@ -151,9 +149,9 @@ describe('a player held by the saves of two realms', () => {
   it('keeps the record an older save did not order, whatever later saves and moves write', async () => {
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const directory = await makeSaves({
-      '': savedRealm('overworld'),
-      '.nether': savedRealm('nether', { item: 'stone' }),
-      '.end': savedRealm('end', { item: 'dirt' }),
+      overworld: savedRealm(),
+      nether: savedRealm({ item: 'stone', at: { x: 4, y: 200, z: 0 } }),
+      end: savedRealm({ item: 'dirt', at: { x: 4, y: 200, z: 0 } }),
     })
     const unselected = await stateOf(join(directory, 'state.json.end'))
 
@@ -182,7 +180,7 @@ describe('a player held by the saves of two realms', () => {
 
 describe('a crash while a player moves between realms', () => {
   it('finds the player with their items when only the realm they left was saved', async () => {
-    const directory = await makeSaves({ '': savedRealm('overworld', { item: 'stone' }), '.nether': savedRealm('nether') })
+    const directory = await makeSaves({ overworld: savedRealm({ item: 'stone' }), nether: savedRealm() })
     const overworldFile = join(directory, 'state.json')
     const runtime = await start(directory)
     const joined = await joinServer(runtime)
@@ -206,7 +204,7 @@ describe('a crash while a player moves between realms', () => {
   })
 
   it('finds the player where they arrived when only that realm was saved', async () => {
-    const directory = await makeSaves({ '': savedRealm('overworld', { item: 'stone' }), '.nether': savedRealm('nether') })
+    const directory = await makeSaves({ overworld: savedRealm({ item: 'stone' }), nether: savedRealm() })
     const overworldFile = join(directory, 'state.json')
     const runtime = await start(directory)
     const joined = await joinServer(runtime)
@@ -291,9 +289,9 @@ describe('loading the numbers of realm moves', () => {
     ['holds a negative number', [{ player, sequence: -1 }]],
     ['holds an entry without a player', [{ sequence: 1 }]],
   ])('refuses a save whose player sequences %s', async (_case, playerSequences) => {
-    const directory = await makeSaves({})
+    const directory = await makeSaves({ overworld: savedRealm() })
     const path = join(directory, 'state.json')
-    const save = JSON.parse(savedRealm('overworld'))
+    const save = JSON.parse(await readFile(path, 'utf8'))
     await writeFile(path, JSON.stringify({ ...save, state: { ...save.state, playerSequences } }), 'utf8')
     expect(Result.isFailure(await loadServerState(path, 'overworld', 73))).toBe(true)
   })

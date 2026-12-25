@@ -432,13 +432,13 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
   const playerSequencesValue = state['playerSequences']
   if (playerSequencesValue !== undefined && !Array.isArray(playerSequencesValue)) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
   const playerSequences = playerSequencesValue === undefined
-    ? []
+    ? undefined
     : playerSequencesValue.flatMap((entry: unknown) => {
         if (!isRecord(entry) || !isNonNegativeSafeInteger(entry['sequence'])) return []
         const player = Schema.decodeUnknownResult(PlayerIdSchema)(entry['player'])
         return Result.isFailure(player) ? [] : [{ player: player.success, sequence: entry['sequence'] }]
       })
-  if (playerSequencesValue !== undefined && playerSequences.length !== playerSequencesValue.length) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
+  if (playerSequences?.length !== playerSequencesValue?.length) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
 
   const eyeOfEnderRecoveriesValue = state['eyeOfEnderRecoveries']
   if (eyeOfEnderRecoveriesValue !== undefined && !Array.isArray(eyeOfEnderRecoveriesValue)) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
@@ -629,7 +629,7 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
     entities: snapshot.entities ?? [],
     eyeOfEnderRecoveries,
     playerPositions,
-    playerSequences,
+    ...(playerSequences === undefined ? {} : { playerSequences }),
     ...(wither === undefined ? {} : { wither }),
     ...(witherRevision === undefined ? {} : { witherRevision }),
     levers,

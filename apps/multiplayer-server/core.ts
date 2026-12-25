@@ -2726,8 +2726,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const stepped = plan.operation(options.parts.survivalHunger, before.success)
     if (Result.isFailure(stepped)) return { accepted: false, reason: 'invalid-command', failure: hungerFailure(stepped.failure) }
     const respawning = message.action === 'respawn'
-    const effectsChange = respawning || plan.effects.length > 0
-    let nextEffects = respawning ? emptyStatusEffectState() : statusEffects.get(message.player) ?? emptyStatusEffectState()
+    const currentEffects = statusEffects.get(message.player) ?? emptyStatusEffectState()
+    const effectsChange = plan.effects.length > 0 || (respawning && currentEffects.effects.length > 0)
+    let nextEffects = respawning ? emptyStatusEffectState() : currentEffects
     for (const effect of plan.effects) {
       // Status-effect state is load-validated or an mx-gameplay result, and resolveFoodUse validated the application.
       nextEffects = Result.getOrThrow(applyStatusEffect(nextEffects, effect)).state

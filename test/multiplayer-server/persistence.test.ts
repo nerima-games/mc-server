@@ -151,6 +151,7 @@ describe('multiplayer state file round trip', () => {
     villagerTrades: [],
     entities: [],
     eyeOfEnderRecoveries: [],
+    playerSequences: [{ player: alice, sequence: 3 }],
     playerPositions: [{
       player: alice,
       at: { x: 0, y: 64, z: 0 },
