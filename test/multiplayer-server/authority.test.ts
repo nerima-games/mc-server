@@ -194,7 +194,7 @@ const makeFixture = (
   state: MultiplayerServerState = initialState(),
   joinAt: Readonly<{ x: number; y: number; z: number }> = { x: 0, y: 64, z: 0 },
   difficulty: 'peaceful' | 'easy' | 'normal' | 'hard' = 'normal',
-  serverOptions: Partial<Pick<MultiplayerServerOptions, 'allowedBlocks' | 'chunkSource' | 'now' | 'passableBlocks' | 'spawnAt'>> = {},
+  serverOptions: Partial<Pick<MultiplayerServerOptions, 'allowedBlocks' | 'chunkSource' | 'now' | 'spawnAt'>> = {},
 ) => {
   const sent: Array<WireText> = []
   const persisted: Array<MultiplayerServerState> = []
@@ -513,6 +513,28 @@ describe('multiplayer server authoritative state', () => {
         _tag: 'item-drop', at: { x: 0, y: 65.5, z: 0 }, stack: { item: 'arrow', count: 1 },
       }),
     }))
+  })
+
+  it.each([
+    ['tall_grass', 18],
+    ['stone', 20],
+  ])('leaves a player behind a %s cell at %i health after an arrow flies at it', (block, health) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 20, experience: 0 } }],
+      entities: [{
+        _tag: 'arrow', entityId: entityId('grass-arrow'), at: { x: 0, y: 65, z: -2.5 }, velocity: { x: 0, y: 0, z: 60 },
+        damage: 2, owner: null, ageTicks: 0,
+      }],
+    }, undefined, 'normal', {
+      chunkSource: terrainFrom((position) => position.y === 65 && position.z === -2 ? block : null),
+    })
+
+    fixture.server.tick(40)
+
+    expect(fixture.persisted.at(-1)?.vitals).toEqual([
+      { player: 'alice', state: expect.objectContaining({ health }) },
+    ])
   })
 
   it('applies a bow arrow to the nearest opposing player and synchronizes their vitals', () => {
@@ -4030,6 +4052,28 @@ describe('multiplayer server authoritative state', () => {
     ]))
   })
 
+  it('does not teleport an enderman onto a floor of rails', () => {
+    const at = { x: 1, y: 64, z: 0 }
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [{ _tag: 'living', entityId: entityId('enderman-3'), entityType: 'enderman', at, health: 20, maxHealth: 20 }],
+    }, undefined, 'normal', {
+      chunkSource: terrainFrom((position) => position.y === 63 ? 'rail' : null),
+    })
+    expect(fixture.receive({
+      _tag: 'EntityAttackCommand', commandId: commandId('enderman-rail-hit'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, entityId: entityId('enderman-3'), heldSlot: 0,
+    }).accepted).toBe(true)
+    fixture.sent.length = 0
+
+    fixture.server.tick(50)
+
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'EntityUpdateDelta',
+      entity: expect.objectContaining({ entityId: 'enderman-3', at, mobState: expect.objectContaining({ provoked: false }) }),
+    }))
+  })
+
   it('records enderman damage and resolves its teleport on the server', () => {
     const fixture = makeFixture({
       ...initialState(),
@@ -4204,6 +4248,25 @@ describe('multiplayer server authoritative state', () => {
       expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', reason: 'not-mounted', revision: 4 }),
       expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', reason: 'stale-revision', revision: 4, resyncRequired: true }),
     ]))
+  })
+
+  it.each([
+    ['rail', true],
+    ['tall_grass', true],
+    ['stone_slab', false],
+  ])('moves a ridden minecart into a %s cell: %s', (block, accepted) => {
+    const fixture = makeFixture({ ...initialState(), entities: [
+      { _tag: 'vehicle', entityId: entityId('cart-1'), vehicleType: 'minecart', at: { x: 1, y: 64, z: 0 }, occupant: null },
+    ] }, undefined, 'normal', {
+      chunkSource: terrainFrom((position) => position.x === 1 && position.y === 64 && position.z === -1 ? block : null),
+    })
+    const command = {
+      _tag: 'VehicleCommand' as const, player: playerId('alice'), world: worldId('world-1'), entityId: entityId('cart-1'),
+    }
+    expect(fixture.receive({ ...command, commandId: commandId('mount-cart'), expectedRevision: 4, action: 'mount' }).accepted).toBe(true)
+    expect(fixture.receive({
+      ...command, commandId: commandId('move-cart'), expectedRevision: 5, action: { _tag: 'move', direction: 'forward' },
+    }).accepted).toBe(accepted)
   })
 
   it('rejects facility commands beyond authoritative reach', () => {
