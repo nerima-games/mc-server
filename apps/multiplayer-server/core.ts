@@ -1922,8 +1922,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (before === null) return false
     const metadata = inventorySlotMetadata(player, slot)
     const after = durabilityAfterWear(before, MELEE_TOOL_WEAR, metadata.enchantment, 'tool', rollKey)
-    // A death drops the stack itself, so the stack must hold the worn durability too.
-    inventory.slots[slot] = after === null ? null : { ...stack, durability: after }
+    if (after === null) inventory.slots[slot] = null
     inventory.durability[slot] = after
     if (metadata.name !== null || metadata.enchantment !== null) setInventorySlotMetadata(player, slot, metadataAfterWear(metadata, after))
     return true
@@ -2676,7 +2675,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const inventory = inventories.get(player)
       const playerVitals = vitals.get(player)
       if (presence === undefined || inventory === undefined || playerVitals === undefined) continue
-      for (const [slot, stack] of inventory.slots.entries()) {
+      for (const [slot, stack] of inventorySnapshot(inventory).slots.entries()) {
         if (stack === null) continue
         const entity: AuthoritativeEntityState = {
           _tag: 'item-drop',
