@@ -1132,6 +1132,7 @@ export interface MultiplayerServerCore {
   readonly connect: (clientId: ClientId, send: SendFrame) => boolean
   readonly receive: (clientId: ClientId, frame: WireText) => ReceiveResult
   readonly disconnect: (clientId: ClientId) => Result.Result<void, MultiplayerServerCoreFailure>
+  readonly holdsPlayer: (player: PlayerId) => boolean
   readonly detachPlayer: (clientId: ClientId) => Result.Result<RealmTransferPlayer | undefined, MultiplayerServerCoreFailure>
   readonly prepareRealmTransfer: () => Result.Result<WireText, MultiplayerServerCoreFailure>
   readonly acceptRealmTransfer: (clientId: ClientId, transfer: RealmTransferPlayer, arrival: RealmTransferArrival, preparedBlockSnapshot: WireText) => Result.Result<boolean, MultiplayerServerCoreFailure>
@@ -2705,6 +2706,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const inventory = Option.getOrThrow(Option.fromNullishOr(inventories.get(message.player)))
     const before = readHunger(message.player, playerVitals)
     if (Result.isFailure(before)) return { accepted: false, reason: 'invalid-command', failure: before.failure }
+    if (message.action === 'respawn' && playerVitals.health > 0) return { accepted: false, reason: 'invalid-command' }
     const plan: HungerPlan = message.action === 'respawn'
       ? { accepted: true, operation: (hunger, state) => hunger.respawn(state), consumedSlot: undefined, effects: [] }
       : message.action._tag === 'eat'
@@ -5373,6 +5375,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     return publishSleepEvents(sleepAuthority.snapshot().revision, events)
   }
 
+  const holdsPlayer = (player: PlayerId): boolean =>
+    vitals.has(player) || inventories.has(player) || playerPositions.has(player)
+
   const detachPlayer = (clientId: ClientId): Result.Result<RealmTransferPlayer | undefined, MultiplayerServerCoreFailure> => {
     const client = clients.get(clientId)
     if (client === undefined || client.playerId === null) return Result.succeed(undefined)
@@ -6704,5 +6709,5 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     return Result.succeed(true)
   }
 
-  return Result.succeed({ connect, receive, disconnect, detachPlayer, prepareRealmTransfer: replicatedSnapshotFrame, acceptRealmTransfer, snapshot, applyHopperEvents, readHopperState, applyDispenserTrigger, applyDropperTrigger, applyRedstoneBlockState, isPoweredRailPowered, applyPoweredRailState, isLeverActive, readContainerSlots, readPistonCell, applyPistonPlan, tick, spawnEntity })
+  return Result.succeed({ connect, receive, disconnect, holdsPlayer, detachPlayer, prepareRealmTransfer: replicatedSnapshotFrame, acceptRealmTransfer, snapshot, applyHopperEvents, readHopperState, applyDispenserTrigger, applyDropperTrigger, applyRedstoneBlockState, isPoweredRailPowered, applyPoweredRailState, isLeverActive, readContainerSlots, readPistonCell, applyPistonPlan, tick, spawnEntity })
 }

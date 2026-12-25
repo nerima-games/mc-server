@@ -801,11 +801,6 @@ export const startMultiplayerServer = async (
     : await loadServerState(stateFile, options.worldId, options.seed)
   if (Result.isFailure(initialStateResult)) return Result.fail(initialStateResult.failure)
   const initialState = initialStateResult.success
-  const legacyPlayers = new Set([
-    ...(initialState?.inventories.map(({ player }) => player) ?? []),
-    ...(initialState?.vitals.map(({ player }) => player) ?? []),
-    ...(initialState?.playerPositions?.map(({ player }) => player) ?? []),
-  ])
   const legacyPlayerClaims = options.legacyPlayerClaimsFile === undefined
     ? undefined
     : await loadLegacyPlayerClaims(options.legacyPlayerClaimsFile)
@@ -844,6 +839,11 @@ export const startMultiplayerServer = async (
     : await loadServerState(netherStateFile, 'nether', options.seed)
   if (Result.isFailure(netherInitialStateResult)) return Result.fail(netherInitialStateResult.failure)
   const netherInitialState = netherInitialStateResult.success
+  const legacyPlayers = new Set([initialState, netherInitialState, endInitialState].flatMap((state) => state === undefined ? [] : [
+    ...state.inventories.map(({ player }) => player),
+    ...state.vitals.map(({ player }) => player),
+    ...(state.playerPositions?.map(({ player }) => player) ?? []),
+  ]))
   const netherPersistence = netherStateFile === undefined
     ? undefined
     : createLatestStatePersistence(async (state: MultiplayerServerState) =>
@@ -1145,7 +1145,9 @@ export const startMultiplayerServer = async (
           rejectHandshake('player join did not match authenticated identity')
           return
         }
-        const result = overworldCore.receive(clientId, frame)
+        const joiningPlayer = authenticatedPlayer
+        const joinedCore = [overworldCore, netherCore, endCore].find((core) => core.holdsPlayer(joiningPlayer)) ?? overworldCore
+        const result = joinedCore.receive(clientId, frame)
         if (!result.accepted) {
           reservedPlayers.delete(authenticatedPlayer)
           rejectHandshake('player join rejected')
@@ -1153,7 +1155,7 @@ export const startMultiplayerServer = async (
         }
         activePlayer = authenticatedPlayer
         activePlayers.set(activePlayer, clientId)
-        activeRealms.set(clientId, overworldCore)
+        activeRealms.set(clientId, joinedCore)
         reservedPlayers.delete(activePlayer)
       }).catch(() => rejectHandshake()).finally(() => {
         pendingFrameCount -= 1
