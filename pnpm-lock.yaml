@@ -170,8 +170,8 @@ importers:
         specifier: 0.17.0
         version: 0.17.0
       '@nerima-games/mc-physics':
-        specifier: 0.6.0
-        version: 0.6.0
+        specifier: 0.6.1
+        version: 0.6.1
       '@nerima-games/mc-sim':
         specifier: 0.11.1
         version: 0.11.1
@@ -380,6 +380,10 @@ packages:
 
   '@nerima-games/mc-physics@0.6.0':
     resolution: {integrity: sha512-UwlI4tSgXTVPJxp6kwBTaBB+EnwCrxttaWA4x5mYof1AFktD5qd8cXyKTrVQPY6t3IplCQ1qgho22r/5dL94Sw==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-physics/0.6.0/e64f92eb6165987a9c9429ad329907b55530e071}
+    engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
+
+  '@nerima-games/mc-physics@0.6.1':
+    resolution: {integrity: sha512-85s3ejP6PblTnzgWZzDWeTGy/KdTkZrGyV5H4nDCuI9MpeSZX8uuZbvAsVyPBhhgP0TujhZqUXd7wvxSSkeiog==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-physics/0.6.1/1ad45065782274d7506c8f19c7bb5ae14faa932e}
     engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
 
   '@nerima-games/mc-save@0.8.0':
@@ -1243,6 +1247,11 @@ snapshots:
       effect: 4.0.5
 
   '@nerima-games/mc-physics@0.6.0':
+    dependencies:
+      '@nerima-games/mc-kernel': 0.17.0
+      effect: 4.0.5
+
+  '@nerima-games/mc-physics@0.6.1':
     dependencies:
       '@nerima-games/mc-kernel': 0.17.0
       effect: 4.0.5
