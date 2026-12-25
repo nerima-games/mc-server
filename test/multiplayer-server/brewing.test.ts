@@ -157,6 +157,29 @@ describe('protocol 12 brewing commands', () => {
     expect(f.saved().statusEffects?.[0]?.state.effects).toContainEqual({ type: 'regeneration', amplifier: 0, remainingSecs: 45, pulseClockSecs: 0 })
   })
 
+  it.each([
+    { running: 'no effect', effects: [] },
+    { running: 'regeneration', effects: [{ type: 'regeneration', amplifier: 0, remainingSecs: 45, pulseClockSecs: 0 }] },
+    { running: 'poison', effects: [{ type: 'poison', amplifier: 0, remainingSecs: 45, pulseClockSecs: 0 }] },
+  ] as const)('keeps a dead player dead until they respawn, with $running running', ({ effects }) => {
+    const f = fixture(stand(), {
+      vitals: [{ player: alice, state: { health: 0, hunger: 20, experience: 0 } }],
+      statusEffects: [{ player: alice, state: { effects } }],
+    })
+    const health = () => f.saved().vitals.find(({ player }) => player === alice)?.state.health
+    for (let ticks = 0; ticks < 100; ticks += 1) {
+      expect(Result.isSuccess(f.server.tick(50))).toBe(true)
+      expect(health()).toBe(0)
+    }
+    expect(f.network().flatMap((message) => message._tag === 'PlayerVitalsDelta' && message.state.health > 0 ? [message] : [])).toEqual([])
+
+    expect(f.send({
+      _tag: 'PlayerVitalsCommand', commandId: CommandId.make('respawn-1'), player: alice, world,
+      expectedRevision: f.server.snapshot().revision, action: 'respawn',
+    }).accepted).toBe(true)
+    expect(health()).toBe(20)
+  })
+
   it.each([1, 2])('consumes named enchanted potion metadata only after the final item (%i remaining before drinking)', (count) => {
     const f = fixture(stand(), {
       inventories: [{ player: alice, state: { slots: [null, null, null, null, { item: 'potion_of_regeneration', count }, ...Array.from({ length: 31 }, () => null)], selectedSlot: 0 } }],
