@@ -1,5 +1,21 @@
 # @nerima-games/mc-server
 
+## 0.3.2
+
+### Patch Changes
+
+- Commands are no longer rejected as `stale-revision` because a timer moved while they were in flight. A brewing stand, a burning furnace, a status effect, a moving mob, a primed TNT, natural healing, another player's walking, or the ender dragon's flight advanced the revision on every tick, so a command needed a round trip under 50 ms to match it. The server now accepts any revision since the last change that a command can depend on: items, block and slot contents, effects starting or ending, damage, deaths, and entities appearing or disappearing. The wire format, the state file, and the broadcast revisions are unchanged.
+
+- Movement now collides with each block's registry `collisionShape` instead of treating every block except water and portals as a full cube. Players can walk through plants, torches, ladders, rails, and lava, and can stand on slabs and pressure plates, as the client already allows. Vehicles pass through blocks without a collision shape, and arrows and endermen follow the registry's `passable` flag, so an arrow no longer stops at tall grass or lava.
+
+- A dead player now stays dead until they respawn. The status-effect step raised every player's health to at least 1, the floor that keeps poison from killing, so a player at 0 health came back with 1 on the next tick.
+  
+  A player who disconnects in the Nether or the End now rejoins there, with the health, items and position they left with. Joining always used the overworld, which gave them full health and an empty inventory. Claiming a player saved only in the Nether or the End without a reconnect token now needs the legacy registration secret, as it already did for one saved in the overworld.
+  
+  Only a dead player can respawn now. A living player who sent the command used to be healed to full and moved to the spawn point.
+
+- Stop sending an accepted `PlayerMove` back to the player who sent it. The web client treats every `PlayerMove` for its own player as a correction, so the echo pulled a walking player back to where they had been one round trip earlier. Other players still receive accepted moves, and the mover still receives corrections and the positions set by joining, respawning, and ender pearls.
+
 ## 0.3.1
 
 ### Patch Changes
