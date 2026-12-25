@@ -105,7 +105,7 @@ const makeFixture = (
   initialWeather: 'clear' | 'rain' | 'thunder' = 'clear',
   dimension: Dimension = 'overworld',
   options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse'> & Readonly<{
-    metadata?: Partial<Pick<MultiplayerServerState, 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision'>>
+    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision'>>
   }> = {},
 ) => {
   const { metadata, ...serverOptions } = options
@@ -1487,5 +1487,152 @@ describe('authoritative multiplayer server core', () => {
         entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'potion_of_swiftness', count: 1 } }),
       }))
     })
+  })
+})
+
+describe('player-versus-player attacks', () => {
+  const equipment = { head: null, chest: null, legs: null, feet: null, offhand: null }
+  const armedFixture = () => {
+    const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
+      metadata: {
+        inventories: [
+          { player: playerId('alice'), state: { slots: [{ item: 'diamond_sword', count: 1 }], selectedSlot: 0 } },
+          {
+            player: playerId('bob'),
+            state: { slots: [], selectedSlot: 0, equipment: { ...equipment, chest: { item: 'iron_chestplate', count: 1 } } },
+          },
+        ],
+      },
+    })
+    const alice = fixture.connect('socket-a')
+    const bob = fixture.connect('socket-b')
+    fixture.receive('socket-a', join('alice'))
+    fixture.receive('socket-b', join('bob'))
+    let sequence = 0
+    const revision = (): number => fixture.persisted.at(-1)?.revision ?? 0
+    const attack = (target: string, heldSlot = 0, attacker: 'alice' | 'bob' = 'alice'): ReceiveResult => {
+      sequence += 1
+      return fixture.receive(attacker === 'alice' ? 'socket-a' : 'socket-b', {
+        _tag: 'PlayerAttackCommand',
+        commandId: `attack-${String(sequence)}` as CommandId,
+        expectedRevision: revision(),
+        player: playerId(attacker),
+        world: worldId('world-1'),
+        target: playerId(target),
+        heldSlot,
+      })
+    }
+    const healthOf = (out: ReadonlyArray<WireText>, player: string): number | undefined =>
+      messages(out)
+        .flatMap((message) => message._tag === 'PlayerVitalsDelta' && message.player === player ? [message.state.health] : [])
+        .at(-1)
+    return { ...fixture, alice, bob, attack, revision, healthOf }
+  }
+
+  it('applies the held weapon and the target armour and tells both players', () => {
+    const fixture = armedFixture()
+
+    expect(fixture.attack('bob')).toEqual(expect.objectContaining({ accepted: true }))
+
+    expect(fixture.healthOf(fixture.alice, 'bob')).toBeCloseTo(20 - 7 * 0.9)
+    expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(20 - 7 * 0.9)
+  })
+
+  it('counts the weapon sharpness and the target protection', () => {
+    const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
+      metadata: {
+        inventories: [
+          { player: playerId('alice'), state: { slots: [{ item: 'diamond_sword', count: 1 }], selectedSlot: 0 } },
+          { player: playerId('bob'), state: { slots: [{ item: 'iron_chestplate', count: 1 }], selectedSlot: 0 } },
+        ],
+        enchantments: [
+          { player: playerId('alice'), seed: 1, items: [{ slot: 0, item: { item: 'diamond_sword', durability: { current: 1561, max: 1561 }, enchantments: [{ id: 'sharpness', level: 2 }] } }] },
+          { player: playerId('bob'), seed: 1, items: [{ slot: 0, item: { item: 'iron_chestplate', durability: { current: 240, max: 240 }, enchantments: [{ id: 'protection', level: 4 }] } }] },
+        ],
+      },
+    })
+    const alice = fixture.connect('socket-a')
+    fixture.connect('socket-b')
+    fixture.receive('socket-a', join('alice'))
+    fixture.receive('socket-b', join('bob'))
+    expect(fixture.receive('socket-b', {
+      _tag: 'PlayerInventoryCommand',
+      commandId: 'equip' as CommandId,
+      expectedRevision: fixture.persisted.at(-1)?.revision ?? 0,
+      player: playerId('bob'),
+      world: worldId('world-1'),
+      action: { _tag: 'equip-item', source: 0, equipmentSlot: 'chest' },
+    })).toEqual(expect.objectContaining({ accepted: true }))
+
+    expect(fixture.receive('socket-a', {
+      _tag: 'PlayerAttackCommand',
+      commandId: 'attack' as CommandId,
+      expectedRevision: fixture.persisted.at(-1)?.revision ?? 0,
+      player: playerId('alice'),
+      world: worldId('world-1'),
+      target: playerId('bob'),
+      heldSlot: 0,
+    })).toEqual(expect.objectContaining({ accepted: true }))
+
+    // Sharpness II adds 1.5 to 7; the chestplate leaves 1 - 1.75/25 of it and Protection IV 0.84 of that.
+    const delta = messages(alice).filter((message) => message._tag === 'PlayerVitalsDelta' && message.player === 'bob').at(-1)
+    expect(delta?._tag === 'PlayerVitalsDelta' ? delta.state.health : undefined).toBeCloseTo(20 - 8.5 * 0.93 * 0.84)
+  })
+
+  it('ignores a second blow until the hurt immunity has passed', () => {
+    const fixture = armedFixture()
+    fixture.attack('bob')
+
+    fixture.advanceTime(499)
+    expect(fixture.attack('bob')).toEqual({ accepted: false, reason: 'invalid-command' })
+    fixture.advanceTime(1)
+    expect(fixture.attack('bob')).toEqual(expect.objectContaining({ accepted: true }))
+
+    expect(fixture.healthOf(fixture.alice, 'bob')).toBeCloseTo(20 - 2 * 7 * 0.9)
+  })
+
+  it('refuses a target out of reach, itself and an unknown player', () => {
+    const fixture = armedFixture()
+    fixture.advanceTime(60_000)
+    expect(fixture.receive('socket-b', {
+      _tag: 'PlayerMove',
+      player: playerId('bob'),
+      at: { x: 8, y: 64, z: 0 },
+      facing: { yawRadians: 0, pitchRadians: 0 },
+    })).toEqual(expect.objectContaining({ accepted: true }))
+
+    expect(fixture.attack('bob')).toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(messages(fixture.alice).at(-1)).toEqual(expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', reason: 'out-of-range' }))
+    expect(fixture.attack('alice')).toEqual({ accepted: false, reason: 'invalid-command' })
+    fixture.attack('carol')
+    expect(messages(fixture.alice).at(-1)).toEqual(expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', reason: 'resource-not-found' }))
+    expect(fixture.healthOf(fixture.bob, 'bob')).toBeUndefined()
+  })
+
+  it('kills the target, refuses blows on and from the dead, and allows one after respawn', () => {
+    const fixture = armedFixture()
+    for (let blow = 0; blow < 4; blow += 1) {
+      expect(fixture.attack('bob')).toEqual(expect.objectContaining({ accepted: true }))
+      fixture.advanceTime(500)
+    }
+    expect(fixture.healthOf(fixture.alice, 'bob')).toBe(0)
+    expect(fixture.healthOf(fixture.bob, 'bob')).toBe(0)
+
+    fixture.attack('bob')
+    expect(messages(fixture.alice).at(-1)).toEqual(expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', reason: 'entity-dead' }))
+    expect(fixture.attack('alice', 0, 'bob')).toEqual({ accepted: false, reason: 'invalid-command' })
+
+    expect(fixture.receive('socket-b', {
+      _tag: 'PlayerVitalsCommand',
+      commandId: 'respawn-bob' as CommandId,
+      expectedRevision: fixture.revision(),
+      player: playerId('bob'),
+      world: worldId('world-1'),
+      action: 'respawn',
+    })).toEqual(expect.objectContaining({ accepted: true }))
+    expect(fixture.healthOf(fixture.alice, 'bob')).toBe(20)
+
+    expect(fixture.attack('bob')).toEqual(expect.objectContaining({ accepted: true }))
+    expect(fixture.healthOf(fixture.alice, 'bob')).toBeLessThan(20)
   })
 })
