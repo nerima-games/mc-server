@@ -75,6 +75,28 @@ const nextMessageWithTag = <Tag extends NetworkMessage['_tag']>(socket: WebSocke
   socket.on('message', handleMessage)
 })
 
+/** The server answers one socket in order, so these are all its replies to what was sent before the ping. */
+const messagesBeforePong = (socket: WebSocket, nonce: number): Promise<ReadonlyArray<NetworkMessage>> => new Promise((resolve, reject) => {
+  const received: Array<NetworkMessage> = []
+  const handleError = (error: Error): void => {
+    socket.off('message', handleMessage)
+    reject(error)
+  }
+  const handleMessage = (data: WebSocket.RawData): void => {
+    const decoded = decodeFrame(data.toString(), replicatedOwners)
+    if (decoded._tag === 'Failure') return
+    if (decoded.success._tag !== 'Pong' || decoded.success.nonce !== nonce) {
+      received.push(decoded.success)
+      return
+    }
+    socket.off('message', handleMessage)
+    socket.off('error', handleError)
+    resolve(received)
+  }
+  socket.once('error', handleError)
+  socket.on('message', handleMessage)
+})
+
 const nextAuthoritativeSnapshot = (socket: WebSocket): Promise<Extract<NetworkMessage, { readonly _tag: 'AuthoritativeSnapshot' }>> => new Promise((resolve, reject) => {
   const handleError = (error: Error): void => {
     socket.off('message', handleMessage)
@@ -404,12 +426,18 @@ describe('multiplayer WebSocket runtime', () => {
     })
 
     const fractionalAt = { x: spawnAt.x + 0.25, y: spawnAt.y, z: spawnAt.z + 0.5 }
-    const acceptedMove = nextMessageWithTag(sameProcess, 'PlayerMove')
+    // Joining also sends the player its position, after the snapshot awaited above.
+    const joinReplies = messagesBeforePong(sameProcess, 16)
+    sameProcess.send(encode({ _tag: 'Ping', nonce: 16 }))
+    await joinReplies
+    const moveReplies = messagesBeforePong(sameProcess, 17)
     sameProcess.send(encode({
       _tag: 'PlayerMove', player: 'persistent-player' as PlayerId,
       at: fractionalAt, facing: { yawRadians: 0.5, pitchRadians: -0.25 },
     }))
-    await expect(acceptedMove).resolves.toMatchObject({ _tag: 'PlayerMove', at: fractionalAt })
+    sameProcess.send(encode({ _tag: 'Ping', nonce: 17 }))
+    // A rejected move is answered with a correction; the restart below reads the accepted position back.
+    expect((await moveReplies).filter(({ _tag }) => _tag === 'PlayerMove')).toEqual([])
 
     const acceptedBreak = nextMessageWithTag(sameProcess, 'ReplicatedWorldDelta')
     sameProcess.send(encode({ _tag: 'BlockBreak', player: 'persistent-player' as PlayerId, world: authoritativeWorld, at: block }))

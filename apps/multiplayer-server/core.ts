@@ -5109,7 +5109,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           return { accepted: false, reason: 'invalid-movement', failure: moved.failure }
         }
         notifyStateChanged()
-        broadcast({ ...message, world: worldId })
+        broadcast({ ...message, world: worldId }, clientId)
         return { accepted: true, message }
       }
       case 'Chat':

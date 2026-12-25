@@ -329,7 +329,7 @@ describe('authoritative multiplayer server core', () => {
     expect(frames).toEqual([])
   })
 
-  it('updates movement and broadcasts movement and chat as authoritative events', () => {
+  it('sends accepted movement to the other players only, and chat to everyone', () => {
     const fixture = makeFixture()
     const aliceFrames = fixture.connect('socket-a')
     const bobFrames = fixture.connect('socket-b')
@@ -348,12 +348,11 @@ describe('authoritative multiplayer server core', () => {
     expect(fixture.receive('socket-a', move).accepted).toBe(true)
     expect(fixture.receive('socket-a', chat).accepted).toBe(true)
 
-    for (const frames of [aliceFrames, bobFrames]) {
-      expect(messages(frames)).toEqual([
-        expect.objectContaining({ ...move, world: 'world-1' }),
-        chat,
-      ])
-    }
+    expect(messages(aliceFrames)).toEqual([chat])
+    expect(messages(bobFrames)).toEqual([
+      expect.objectContaining({ ...move, world: 'world-1' }),
+      chat,
+    ])
     expect(fixture.server.snapshot().players.find((player) => player.player === playerId('alice'))).toMatchObject({
       at: move.at,
       facing: move.facing,
