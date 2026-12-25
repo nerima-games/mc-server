@@ -910,7 +910,6 @@ export const startMultiplayerServer = async (
     ...(initialState === undefined ? {} : { initialState }),
     ...(persistence === undefined ? {} : { onStateChanged: persistence.request }),
     ...(options.maxMoveDistance === undefined ? {} : { maxMoveDistance: options.maxMoveDistance }),
-    passableBlocks: new Set(['water', 'end_portal', 'nether_portal']),
     onEndPortalUse: (clientId, command) => transferPlayer(clientId, overworldCore, endCore, endSpawnAt, command),
     onNetherPortalUse: (clientId, command) => transferPlayer(clientId, overworldCore, netherCore, netherSpawnAt, command),
   })
@@ -928,7 +927,6 @@ export const startMultiplayerServer = async (
     ...(netherInitialState === undefined ? {} : { initialState: netherInitialState }),
     ...(netherPersistence === undefined ? {} : { onStateChanged: netherPersistence.request }),
     ...(options.maxMoveDistance === undefined ? {} : { maxMoveDistance: options.maxMoveDistance }),
-    passableBlocks: new Set(['water', 'nether_portal']),
     onNetherPortalUse: (clientId, command) => transferPlayer(clientId, netherCore, overworldCore, overworldSpawnAt, command),
   })
   if (Result.isFailure(netherCoreResult)) return Result.fail(netherCoreResult.failure)
@@ -945,7 +943,6 @@ export const startMultiplayerServer = async (
     ...(endInitialState === undefined ? {} : { initialState: endInitialState }),
     ...(endPersistence === undefined ? {} : { onStateChanged: endPersistence.request }),
     ...(options.maxMoveDistance === undefined ? {} : { maxMoveDistance: options.maxMoveDistance }),
-    passableBlocks: new Set(['water', 'end_portal']),
     onEndPortalUse: (clientId, command) => transferPlayer(clientId, endCore, overworldCore, overworldSpawnAt, command),
   })
   if (Result.isFailure(endCoreResult)) return Result.fail(endCoreResult.failure)

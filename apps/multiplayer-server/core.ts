@@ -28,7 +28,8 @@ import {
   SurvivalAuthority,
   type SurvivalEvent,
 } from '@nerima-games/mx-multiplayer'
-import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
+import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, resolvedBlockOfId, type ResolvedBlock, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
+import { aabbOfCollisionShape, blockAABB, centreOfFoot, collidesWith, entityAABB, FootY, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
 import { ContainerSlotSchema, applyRedstoneHostEvents, type RedstoneWorldRuntimeService, type RedstoneHostLookup, type RedstoneHostWritePort, PistonBlockOffsetSchema, pistonPositionAt, validatePistonPlan, type PistonCellRead, type PistonMovementPlan } from '@nerima-games/mx-redstone'
 import { blockIndex, readBlock, type Chunk, type ChunkWithBlockStates, CHUNK_HEIGHT, CHUNK_VOLUME, END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, getBlockAt, nearestStrongholdSite, NoiseSeed as WorldgenNoiseSeed, type ChunkSource, type ChunkStoreApi, type ChunkStoreError, type ChunkPersistenceError, type Dimension, type ChunkBiomeType, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
 import { advanceFurnace, DEFAULT_TICK_DURATION, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
@@ -298,7 +299,7 @@ export type MultiplayerServerCoreFailure =
   | Readonly<{ _tag: 'FurnaceAdvanceFailure'; failure: FurnaceAdvanceFailure }>
   | Readonly<{ _tag: 'ExplosionPlanFailure'; failure: ExplosionPlanFailure }>
   | Readonly<{ _tag: 'BlockRegistryFailure'; failure: BlockRegistryFailure }>
-  | Readonly<{ _tag: 'BlockRegistryLookupFailure'; operation: 'environmental-contact' | 'falling-block' | 'block-break'; block: string }>
+  | Readonly<{ _tag: 'BlockRegistryLookupFailure'; operation: 'environmental-contact' | 'falling-block' | 'block-break' | 'collision'; block: string }>
   | Readonly<{ _tag: 'BlockIdFailure'; failure: BlockIdFailure }>
   | Readonly<{ _tag: 'UnresolvedBlockId'; blockId: number }>
   | Readonly<{ _tag: 'CameraPoseFailure'; operation: 'target' | 'forward'; failure: CameraOperationFailure }>
@@ -447,7 +448,6 @@ export interface MultiplayerServerOptions {
   readonly initialState?: MultiplayerServerState
   readonly onStateChanged?: (state: MultiplayerServerState) => void
   readonly maxMoveDistance?: number
-  readonly passableBlocks?: ReadonlySet<string>
   readonly sleepRatio?: SleepRatio
   readonly now?: () => number
   readonly difficulty?: 'peaceful' | 'easy' | 'normal' | 'hard'
@@ -883,6 +883,8 @@ const DEFAULT_FACING: Orientation = { yawRadians: 0, pitchRadians: 0 }
 const DEFAULT_MAX_MOVE_DISTANCE = 8
 const DEFAULT_MAX_VEHICLE_MOVE_DISTANCE = 4
 const VEHICLE_MOVE_DISTANCE = 1
+// mc-kernel 0.17.0 registers both portals as full cubes, but this server lets players walk into them.
+const PORTAL_BLOCKS: ReadonlySet<string> = new Set(['end_portal', 'nether_portal'])
 const PLAYER_MOVE_SPEED_BLOCKS_PER_SECOND = 8
 const MOVEMENT_COLLISION_SAMPLE_DISTANCE = 0.25
 const DEFAULT_INVENTORY_SLOTS = 36
@@ -992,7 +994,6 @@ const THUNDER_STRIKE_INTERVAL_TICKS = 160
 const ITEM_DROP_LIFESPAN_TICKS = 6_000
 const ARROW_LIFESPAN_TICKS = 1_200
 const ARROW_GRAVITY = 9.8
-const PLAYER_HALF_WIDTH = 0.3
 const PLAYER_HEIGHT = 1.8
 const COLLISION_EPSILON = 1e-9
 const BLOCK_INTERACTION_RANGE = 5
@@ -3958,34 +3959,59 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const movementDistance = (from: PlayerSnapshot['at'], at: PlayerSnapshot['at']): number =>
     Math.hypot(at.x - from.x, at.y - from.y, at.z - from.z)
 
+  /** The registry row of a block that can obstruct something, or `undefined` for air and portals. */
+  const obstacleOf = (block: string | null): Result.Result<ResolvedBlock | undefined, MultiplayerServerCoreFailure> => {
+    if (block === null || PORTAL_BLOCKS.has(block)) return Result.succeed(undefined)
+    const blockId = overrideBlockId(block)
+    if (Option.isNone(blockId)) return Result.fail({ _tag: 'BlockRegistryLookupFailure', operation: 'collision', block })
+    const resolved = resolvedBlockOfId(blockId.value)
+    if (Result.isFailure(resolved)) return Result.fail({ _tag: 'BlockRegistryFailure', failure: resolved.failure })
+    if (resolved.success === undefined) return Result.fail({ _tag: 'BlockRegistryLookupFailure', operation: 'collision', block })
+    return Result.succeed(resolved.success)
+  }
+
+  /** Whether an arrow or an enderman treats a block as solid. */
+  const isObstructing = (block: string | null): Result.Result<boolean, MultiplayerServerCoreFailure> =>
+    Result.map(obstacleOf(block), (obstacle) => obstacle !== undefined && !obstacle.capabilities.passable)
+
+  const collisionShapeAt = (at: BlockPos): Result.Result<ResolvedBlock['properties']['collisionShape'], MultiplayerServerCoreFailure> => {
+    if (!isInBounds(at)) return Result.succeed('full')
+    return Result.map(Result.flatMap(blockAt(at), obstacleOf), (obstacle) => obstacle?.properties.collisionShape ?? 'none')
+  }
+
   const isPlayerPositionPassable = (at: PlayerSnapshot['at']): Result.Result<boolean, MultiplayerServerCoreFailure> => {
-    const minX = Math.floor(at.x - PLAYER_HALF_WIDTH)
-    const maxX = Math.floor(at.x + PLAYER_HALF_WIDTH - COLLISION_EPSILON)
-    const minY = Math.floor(at.y)
-    const maxY = Math.floor(at.y + PLAYER_HEIGHT - COLLISION_EPSILON)
-    const minZ = Math.floor(at.z - PLAYER_HALF_WIDTH)
-    const maxZ = Math.floor(at.z + PLAYER_HALF_WIDTH - COLLISION_EPSILON)
-    for (let x = minX; x <= maxX; x += 1) {
-      for (let y = minY; y <= maxY; y += 1) {
-        for (let z = minZ; z <= maxZ; z += 1) {
-          const position = { x, y, z }
-          if (!isInBounds(position)) return Result.succeed(false)
-          const block = blockAt(position)
-          if (Result.isFailure(block)) return Result.fail(block.failure)
-          if (block.success !== null && !options.passableBlocks?.has(block.success)) return Result.succeed(false)
+    const body = Result.gen(function* () {
+      const feet = yield* positionFromNumbers(at.x, at.y, at.z)
+      const centreY = yield* centreOfFoot(yield* FootY.result(feet.y), PLAYER_HALF_HEIGHT)
+      return yield* entityAABB(feet.x, centreY, feet.z, PLAYER_HALF_WIDTH, PLAYER_HALF_HEIGHT)
+    })
+    if (Result.isFailure(body)) return Result.succeed(false)
+    const { minX, minY, minZ, maxX, maxY, maxZ } = body.success
+    for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
+      for (let y = Math.floor(minY); y <= Math.floor(maxY); y += 1) {
+        for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
+          const cell = Result.all([BlockAxis.result(x), BlockAxis.result(y), BlockAxis.result(z)])
+          if (Result.isFailure(cell)) return Result.succeed(false)
+          const touchesCell = Result.map(blockAABB(...cell.success), (cube) => collidesWith(body.success, cube))
+          if (Result.isFailure(touchesCell)) return Result.succeed(false)
+          if (!touchesCell.success) continue
+          const shape = collisionShapeAt({ x, y, z })
+          if (Result.isFailure(shape)) return Result.fail(shape.failure)
+          const box = aabbOfCollisionShape(shape.success)
+          if (box === null) continue
+          const collides = Result.map(blockAABB(...cell.success, box), (block) => collidesWith(body.success, block))
+          if (Result.isFailure(collides) || collides.success) return Result.succeed(false)
         }
       }
     }
     return Result.succeed(true)
   }
 
-  const isVehiclePositionPassable = (at: PlayerSnapshot['at']): Result.Result<boolean, MultiplayerServerCoreFailure> => {
-    const position = { x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) }
-    if (!isInBounds(position)) return Result.succeed(false)
-    const block = blockAt(position)
-    if (Result.isFailure(block)) return Result.fail(block.failure)
-    return Result.succeed(block.success === null || options.passableBlocks?.has(block.success) === true)
-  }
+  const isVehiclePositionPassable = (at: PlayerSnapshot['at']): Result.Result<boolean, MultiplayerServerCoreFailure> =>
+    Result.map(
+      collisionShapeAt({ x: Math.floor(at.x), y: Math.floor(at.y), z: Math.floor(at.z) }),
+      (shape) => shape === 'none',
+    )
 
   const isMovementPathPassable = (
     from: PlayerSnapshot['at'],
@@ -4010,7 +4036,16 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (![at.x, at.y, at.z].every(Number.isFinite)) return Result.succeed(false)
     const maximum = options.maxMoveDistance ?? DEFAULT_MAX_MOVE_DISTANCE
     if (movementDistance(player.at, at) > maximum) return Result.succeed(false)
-    return isMovementPathPassable(player.at, at, isPlayerPositionPassable)
+    // A step up or down turns a corner between two reports, so the straight line can cut through the edge it cleared.
+    const from = player.at
+    for (const corner of [at, { x: from.x, y: at.y, z: from.z }, { x: at.x, y: from.y, z: at.z }]) {
+      const toCorner = isMovementPathPassable(from, corner, isPlayerPositionPassable)
+      if (Result.isFailure(toCorner)) return Result.fail(toCorner.failure)
+      if (!toCorner.success) continue
+      const fromCorner = isMovementPathPassable(corner, at, isPlayerPositionPassable)
+      if (Result.isFailure(fromCorner) || fromCorner.success) return fromCorner
+    }
+    return Result.succeed(false)
   }
 
   const isValidVehicleMovement = (
@@ -6005,12 +6040,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             const blockImpactResult = raycastArrowBlock(fromPosition, toPosition, (x, y, z) => {
               const position: BlockPos = { x, y, z }
               if (!isInBounds(position)) return true
-              const block = blockAt(position)
-              if (Result.isFailure(block)) {
-                blockReadFailure ??= block.failure
+              const obstructing = Result.flatMap(blockAt(position), isObstructing)
+              if (Result.isFailure(obstructing)) {
+                blockReadFailure ??= obstructing.failure
                 return true
               }
-              return block.success !== null && options.passableBlocks?.has(block.success) !== true
+              return obstructing.success
             })
             if (blockReadFailure !== undefined) return failEntityStep(blockReadFailure)
             if (Result.isFailure(blockImpactResult)) {
@@ -6228,16 +6263,13 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
                       y: Math.floor(position.y),
                       z: Math.floor(position.z),
                     }
-                    const block = blockAt(blockPosition)
-                    if (Result.isFailure(block)) {
-                      blockReadFailure ??= block.failure
+                    const cell = Result.flatMap(blockAt(blockPosition), (block) =>
+                      Result.map(isObstructing(block), (solid) => ({ position, block: block ?? 'air', solid })))
+                    if (Result.isFailure(cell)) {
+                      blockReadFailure ??= cell.failure
                       return { position, block: 'air', solid: true }
                     }
-                    return {
-                      position,
-                      block: block.success ?? 'air',
-                      solid: block.success !== null && options.passableBlocks?.has(block.success) !== true,
-                    }
+                    return cell.success
                   })
                 if (blockReadFailure !== undefined) return failEntityStep(blockReadFailure)
                 at = resolveSafeEndermanTeleport(entity.at, anchor, rolls, cells)

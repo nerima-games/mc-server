@@ -392,6 +392,74 @@ describe('authoritative multiplayer server core', () => {
     expect(fixture.server.snapshot().players[0]?.at).toEqual({ x: 0, y: 64, z: 0 })
   })
 
+  describe('movement against registry collision shapes', () => {
+    type At = Readonly<{ x: number; y: number; z: number }>
+    /** Alice walks `steps` in order from (0, 64, 0) in a world holding `block` across the x = 2 plane at y = 64. */
+    const walk = (block: string, steps: ReadonlyArray<At>): ReadonlyArray<boolean> => {
+      const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? block : null)
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      return steps.map((at) => {
+        fixture.advanceTime(1_000)
+        return fixture.receive('socket-a', {
+          _tag: 'PlayerMove', player: playerId('alice'), at, facing: { yawRadians: 0, pitchRadians: 0 },
+        }).accepted
+      })
+    }
+
+    it.each([
+      'water', 'lava', 'torch', 'ladder', 'cobweb', 'sapling', 'dandelion', 'poppy', 'brown_mushroom', 'red_mushroom',
+      'tall_grass', 'fern', 'sugar_cane', 'lily_pad', 'kelp', 'seagrass', 'rail', 'powered_rail', 'fire',
+      'wither_skeleton_skull', 'nether_portal', 'end_portal',
+    ])('lets a player walk into and through %s', (block) => {
+      expect(walk(block, [{ x: 2.5, y: 64, z: 0 }, { x: 4, y: 64, z: 0 }])).toEqual([true, true])
+    })
+
+    it.each([
+      ['stone_slab', 64.5],
+      ['purpur_slab', 64.5],
+      ['pressure_plate', 64.0625],
+      ['stone', 65],
+    ])('lets a player step onto %s, stand on its top, and step off', (block, top) => {
+      expect(walk(block, [
+        { x: 1.5, y: 64, z: 0 }, { x: 2, y: top, z: 0 }, { x: 3, y: top, z: 0 }, { x: 3.5, y: 64, z: 0 },
+      ])).toEqual([true, true, true, true])
+    })
+
+    it.each([
+      ['stone_slab', 64.25],
+      ['pressure_plate', 64],
+      ['cactus', 64.5],
+      ['stone', 64.5],
+    ])('rejects a player inside the shape of %s', (block, y) => {
+      expect(walk(block, [{ x: 1.5, y, z: 0 }, { x: 2.5, y, z: 0 }])).toEqual([true, false])
+    })
+
+    it('lets a player reach the inset face of a cactus and no further', () => {
+      expect(walk('cactus', [{ x: 1.75, y: 64, z: 0 }, { x: 1.8, y: 64, z: 0 }])).toEqual([true, false])
+    })
+
+    it('rejects walking through a slab or climbing past a wall taller than the reported height', () => {
+      expect(walk('stone_slab', [{ x: 1.5, y: 64, z: 0 }, { x: 3.5, y: 64, z: 0 }])).toEqual([true, false])
+      expect(walk('stone', [{ x: 1.5, y: 64, z: 0 }, { x: 3.5, y: 64.75, z: 0 }])).toEqual([true, false])
+    })
+
+    it('hurts a player who walks into lava', () => {
+      const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null)
+      const frames = fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', {
+        _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+      }).accepted).toBe(true)
+      frames.length = 0
+
+      fixture.tick(1_000)
+
+      const vitals = messages(frames).find((message) => message._tag === 'PlayerVitalsDelta')
+      expect(vitals?.state.health).toBeLessThan(20)
+    })
+  })
+
   it('limits consecutive player movement by server elapsed time', () => {
     const fixture = makeFixture()
     fixture.connect('socket-a')
