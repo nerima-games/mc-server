@@ -517,7 +517,7 @@ describe('multiplayer WebSocket runtime', () => {
 
     const contender = await connect(runtime)
     const contenderClosed = waitForClose(contender)
-    contender.send(JSON.stringify({ _tag: 'PlayerResume', player: 'alice', token: firstAlice.token }))
+    contender.send(JSON.stringify({ _tag: 'PlayerResume', player: 'alice', token: 'A'.repeat(43) }))
     await expect(contenderClosed).resolves.toBe(1008)
 
     const incumbentClosed = waitForClose(incumbent)
