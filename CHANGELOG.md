@@ -1,5 +1,25 @@
 # @nerima-games/mc-server
 
+## 0.3.3
+
+### Patch Changes
+
+- Respawning ends the status effects the player died with. A dead player can no longer enter a bed, and a sleeper who dies wakes and no longer counts toward the morning. A dead player can no longer attack a mob.
+  
+  A blow between players wears the weapon that struck and every armour piece the target wears, Unbreaking included.
+  
+  Items dropped on death keep the durability the player last saw. A tool repaired at an anvil, a fired bow and a used fishing rod dropped with an older value.
+  
+  A player saved in two realms joins the realm they moved to last. Records the server does not use are kept in `<save file>.superseded-<hash>.json`. A crash while a player moves between realms no longer loses them.
+
+- Pin `@nerima-games/mx-multiplayer` to `0.19.0`, which adds `PlayerAttackCommand`.
+
+- Pin `@nerima-games/mc-physics` to `0.6.1`. `mc-sim` and `mx-gameplay` still depend on `0.6.0`.
+
+- Players can attack each other: the server handles `PlayerAttackCommand`, checking reach and a 500 ms hurt immunity, and applies the held weapon, the target's armour and both players' enchantments.
+
+- A player who reconnects with their current reconnect token now gets in while the server still holds their old connection. The server closes the old connection with code 1008 and reason `player id reconnected`. A missing, wrong or superseded token is refused as before.
+
 ## 0.3.2
 
 ### Patch Changes
