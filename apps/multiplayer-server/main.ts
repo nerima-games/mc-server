@@ -919,8 +919,9 @@ export const startMultiplayerServer = async (
     : createServer(requestHandler)
   // The largest protocol frame is the Wither payload; reject larger frames before decoding or queuing commands.
   const sockets = new WebSocketServer({ noServer: true, maxPayload: WITHER_MAX_WIRE_LENGTH })
-  const activePlayers = new Map<string, string>()
-  const reservedPlayers = new Set<string>()
+  const activePlayers = new Map<PlayerId, Readonly<{ clientId: string; evict: () => void }>>()
+  // Maps a player id to the connection whose handshake holds it; only that connection may release it.
+  const reservedPlayers = new Map<PlayerId, string>()
   const MAX_PENDING_MULTIPLAYER_FRAMES = 64
   const MAX_PENDING_MULTIPLAYER_BYTES = 8 * 1024 * 1024
 
@@ -946,11 +947,14 @@ export const startMultiplayerServer = async (
     let _messageQueue = Promise.resolve()
     let pendingFrameCount = 0
     let pendingFrameBytes = 0
+    const releaseReservation = (player: PlayerId): void => {
+      if (reservedPlayers.get(player) === clientId) reservedPlayers.delete(player)
+    }
     const disconnect = (): void => {
       if (disconnected) return
       disconnected = true
-      if (authenticatedPlayer !== undefined) reservedPlayers.delete(authenticatedPlayer)
-      if (activePlayer !== undefined && activePlayers.get(activePlayer) === clientId) {
+      if (authenticatedPlayer !== undefined) releaseReservation(authenticatedPlayer)
+      if (activePlayer !== undefined && activePlayers.get(activePlayer)?.clientId === clientId) {
         activePlayers.delete(activePlayer)
       }
       activeRealms.delete(clientId)
@@ -963,6 +967,10 @@ export const startMultiplayerServer = async (
         if (Result.isFailure(result)) console.error('Multiplayer disconnect failed', { clientId, worldId, failure: result.failure })
       }
     }
+    const evict = (): void => {
+      disconnect()
+      if (socket.readyState === WebSocket.OPEN) socket.close(1008, 'player id reconnected')
+    }
     const rejectHandshake = (reason: string = 'reconnect authentication failed'): void => {
       if (socket.readyState === WebSocket.OPEN) socket.close(1008, reason)
     }
@@ -971,12 +979,16 @@ export const startMultiplayerServer = async (
     }
     const authenticate = async (resume: PlayerResume): Promise<void> => {
       const player = resume.player
-      if (activePlayers.has(player) || reservedPlayers.has(player)) {
+      // Only the current token may replace a live connection, so the connection it replaces cannot take the id back.
+      const incumbent = activePlayers.get(player)
+      if (reservedPlayers.has(player)
+        || (incumbent !== undefined && (resume.token === undefined || !reconnectAuth.isCurrent(player, resume.token)))) {
         rejectHandshake('player id already connected')
         return
       }
-      reservedPlayers.add(player)
+      reservedPlayers.set(player, clientId)
       try {
+        incumbent?.evict()
         let token: string | undefined
         const verifiedLegacyRegistration = resume.token === undefined
           && resume.registrationToken !== undefined
@@ -985,8 +997,8 @@ export const startMultiplayerServer = async (
         if (reconnectAuth.has(player)) {
           // A tokenless resume of an already-known id reaches this branch only once the
           // concurrency guard above has confirmed nobody else currently holds this id (an
-          // active connection or another handshake already in flight would have rejected
-          // above). A lost or never-received token is the ordinary case here — a new
+          // active connection, which a tokenless resume cannot replace, or another handshake
+          // already in flight would have rejected above). A lost or never-received token is the ordinary case here — a new
           // device, a private window, cleared site storage, or the join form used twice —
           // and it is indistinguishable at the protocol level from a first-ever join,
           // which itself requires no proof. So it is granted the same way: a fresh token,
@@ -1011,7 +1023,7 @@ export const startMultiplayerServer = async (
           token = await reconnectAuth.issue(player)
         }
         if (token === undefined || disconnected) {
-          reservedPlayers.delete(player)
+          releaseReservation(player)
           rejectHandshake(
             legacyPlayers.has(player)
               ? 'legacy player registration required'
@@ -1022,7 +1034,7 @@ export const startMultiplayerServer = async (
         authenticatedPlayer = player
         socket.send(encodePlayerResumeAccepted(player, token))
       } catch {
-        reservedPlayers.delete(player)
+        releaseReservation(player)
         rejectHandshake('reconnect authentication error')
       }
     }
@@ -1091,7 +1103,7 @@ export const startMultiplayerServer = async (
           || decoded.success._tag !== 'PlayerJoin'
           || decoded.success.player !== authenticatedPlayer
         ) {
-          reservedPlayers.delete(authenticatedPlayer)
+          releaseReservation(authenticatedPlayer)
           rejectHandshake('player join did not match authenticated identity')
           return
         }
@@ -1099,14 +1111,14 @@ export const startMultiplayerServer = async (
         const joinedCore = [overworldCore, netherCore, endCore].find((core) => core.holdsPlayer(joiningPlayer)) ?? overworldCore
         const result = joinedCore.receive(clientId, frame)
         if (!result.accepted) {
-          reservedPlayers.delete(authenticatedPlayer)
+          releaseReservation(authenticatedPlayer)
           rejectHandshake('player join rejected')
           return
         }
         activePlayer = authenticatedPlayer
-        activePlayers.set(activePlayer, clientId)
+        activePlayers.set(activePlayer, { clientId, evict })
         activeRealms.set(clientId, joinedCore)
-        reservedPlayers.delete(activePlayer)
+        releaseReservation(activePlayer)
       }).catch(() => rejectHandshake()).finally(() => {
         pendingFrameCount -= 1
         pendingFrameBytes -= frameBytes

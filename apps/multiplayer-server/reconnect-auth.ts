@@ -16,6 +16,7 @@ interface ReconnectTokenHashes {
 
 export interface ReconnectAuth {
   readonly has: (player: string) => boolean
+  readonly isCurrent: (player: string, token: string) => boolean
   readonly issue: (player: string) => Promise<string | undefined>
   readonly reissue: (player: string) => Promise<string | undefined>
   readonly rotate: (player: string, token: string) => Promise<string | undefined>
@@ -109,8 +110,15 @@ export const createReconnectAuth = async (stateFile?: string): Promise<Reconnect
     if (path !== undefined) await writeHashes(path, hashes)
   }
 
+  const isCurrent = (player: string, token: string): boolean => {
+    const expected = hashes.get(player)
+    return expected !== undefined && decodeToken(token) !== undefined
+      && timingSafeEqual(hashToken(token), Buffer.from(expected.current, 'hex'))
+  }
+
   return {
     has: (player) => hashes.has(player),
+    isCurrent,
     issue: (player) => mutate(async () => {
       if (player.length === 0 || hashes.has(player)) return undefined
       const token = randomBytes(RECONNECT_TOKEN_BYTES).toString('base64url')
@@ -141,7 +149,7 @@ export const createReconnectAuth = async (stateFile?: string): Promise<Reconnect
       const expected = hashes.get(player)
       if (decoded === undefined || expected === undefined) return undefined
       const actual = hashToken(token)
-      const matchesCurrent = timingSafeEqual(actual, Buffer.from(expected.current, 'hex'))
+      const matchesCurrent = isCurrent(player, token)
       const matchesPrevious = expected.previous !== undefined
         && timingSafeEqual(actual, Buffer.from(expected.previous, 'hex'))
       if (!matchesCurrent && !matchesPrevious) return undefined
