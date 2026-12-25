@@ -490,6 +490,8 @@ export interface MultiplayerServerState {
     at: BlockPos
     facing: Orientation
   }>>
+  /** How many times each player has moved between realms; a player without an entry has not moved since numbering began. */
+  readonly playerSequences?: ReadonlyArray<Readonly<{ player: PlayerId; sequence: number }>>
   readonly wither?: WitherRuntimeSnapshot
   readonly witherRevision?: number
   readonly enderDragon?: EnderDragonEncounterSnapshot
@@ -1159,6 +1161,7 @@ export interface MultiplayerServerCore {
 export interface RealmTransferPlayer {
   readonly player: PlayerId
   readonly name: PlayerSnapshot['name']
+  readonly sequence: number
   readonly facing: Orientation
   readonly inventory: InventoryState
   readonly vitals: VitalsState
@@ -1352,6 +1355,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       at: { ...at },
       facing: { ...facing },
     }]),
+  )
+  const playerSequences = new Map<PlayerId, number>(
+    (options.initialState?.playerSequences ?? []).map(({ player, sequence }) => [player, sequence]),
   )
   const playerClients = new Map<PlayerId, ClientId>()
   const movementBudgets = new Map<PlayerId, MovementBudget>()
@@ -2150,6 +2156,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       at: { ...position.at },
       facing: { ...position.facing },
     })),
+    playerSequences: [...playerSequences].map(([player, sequence]) => ({ player, sequence })),
     wither: snapshotWitherRuntime(witherState),
     witherRevision,
     enderDragon: enderDragonState,
@@ -2634,6 +2641,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       inventory.slots.fill(null)
       inventory.durability.fill(null)
       playerVitals.experience = 0
+      const sleepEvents = sleepAuthority.setHealth(player, playerVitals.health)
+      // A death only lowers the sleeper count, so no night is skipped and the revision does not advance.
+      Result.getOrThrow(publishSleepEvents(sleepAuthority.snapshot().revision, sleepEvents))
       deltas.push({
         _tag: 'PlayerInventoryDelta',
         world: presence.world,
@@ -2715,7 +2725,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (!plan.accepted) return plan
     const stepped = plan.operation(options.parts.survivalHunger, before.success)
     if (Result.isFailure(stepped)) return { accepted: false, reason: 'invalid-command', failure: hungerFailure(stepped.failure) }
-    let nextEffects = statusEffects.get(message.player) ?? emptyStatusEffectState()
+    const respawning = message.action === 'respawn'
+    const effectsChange = respawning || plan.effects.length > 0
+    let nextEffects = respawning ? emptyStatusEffectState() : statusEffects.get(message.player) ?? emptyStatusEffectState()
     for (const effect of plan.effects) {
       // Status-effect state is load-validated or an mx-gameplay result, and resolveFoodUse validated the application.
       nextEffects = Result.getOrThrow(applyStatusEffect(nextEffects, effect)).state
@@ -2724,16 +2736,19 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (Result.isFailure(visibleEffects)) return { accepted: false, reason: 'invalid-command', failure: visibleEffects.failure }
     const effectsRevision = revisionAfter(1)
     if (Result.isFailure(effectsRevision)) return { accepted: false, reason: 'invalid-command', failure: effectsRevision.failure }
-    const effectsFrames = Result.all(plan.effects.length === 0 ? [] : [encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player: message.player, state: visibleEffects.success })])
+    const effectsFrames = Result.all(!effectsChange ? [] : [encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player: message.player, state: visibleEffects.success })])
     if (Result.isFailure(effectsFrames)) return { accepted: false, reason: 'invalid-command', failure: effectsFrames.failure }
-    const respawnedPlayer = message.action === 'respawn' ? players.get(message.player) : undefined
+    const respawnedPlayer = respawning ? players.get(message.player) : undefined
     if (respawnedPlayer !== undefined) {
       const placed = writePositions([{ _tag: 'player', presence: respawnedPlayer, at: options.spawnAt, facing: respawnedPlayer.facing }])
       if (Result.isFailure(placed)) return { accepted: false, reason: 'invalid-command', failure: placed.failure }
     }
     commitHunger(message.player, playerVitals, stepped.success)
-    if (plan.effects.length > 0) statusEffects.set(message.player, nextEffects)
-    if (message.action === 'respawn') playerVitals.experience = 0
+    if (effectsChange) statusEffects.set(message.player, nextEffects)
+    if (respawning) {
+      playerVitals.experience = 0
+      sleepAuthority.setHealth(message.player, playerVitals.health)
+    }
     const consumedSlot = plan.consumedSlot
     if (consumedSlot !== undefined) {
       // planEat located a stack in this slot before the step ran.
@@ -5002,17 +5017,19 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (Result.isFailure(joined)) return { accepted: false, reason: 'invalid-command', failure: joined.failure }
       client.playerId = message.player
       playerClients.set(message.player, clientId)
+      ensurePlayerState(message.player)
+      // ensurePlayerState created the vitals entry for this player.
+      const playerVitals = Option.getOrThrow(Option.fromNullishOr(vitals.get(message.player)))
       const sleepSnapshot = sleepAuthority.addActor({
         player: message.player,
         session: String(message.player),
         position: authoritativeAt,
         gameMode: 'survival',
         inventory: [],
-        health: 20,
+        health: playerVitals.health,
         spawn: authoritativeAt,
         lastActionTick: 0,
       })
-      ensurePlayerState(message.player)
       notifyStateChanged()
       sendMessage(client, snapshot())
       client.send(blockSnapshot.success)
@@ -5392,6 +5409,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const transfer: RealmTransferPlayer = {
       player: player.player,
       name: player.name,
+      sequence: playerSequences.get(playerId) ?? 0,
       facing: { ...player.facing },
       inventory: inventorySnapshot(inventory),
       vitals: vitalsSnapshot(playerVitals),
@@ -5411,6 +5429,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     hungerPlayers.delete(playerId)
     hungerStates.delete(playerId)
     playerPositions.delete(playerId)
+    playerSequences.delete(playerId)
     notifyStateChanged()
     return Result.succeed(transfer)
   }
@@ -5435,6 +5454,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     playerClients.set(transfer.player, clientId)
     inventories.set(transfer.player, cloneInventory(transfer.inventory))
     vitals.set(transfer.player, { ...transfer.vitals })
+    playerSequences.set(transfer.player, transfer.sequence + 1)
     statusEffects.set(transfer.player, validatedEffects.success.state)
     anvilNames.set(transfer.player, new Map(transfer.anvilNames.map(({ slot, name }) => [slot, name])))
     enchantments.set(transfer.player, {
@@ -5448,7 +5468,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       position: { ...arrival.at },
       gameMode: 'survival',
       inventory: [],
-      health: 20,
+      health: transfer.vitals.health,
       spawn: { ...arrival.at },
       lastActionTick: 0,
     })

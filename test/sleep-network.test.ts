@@ -340,6 +340,37 @@ describe('authoritative sleep network adapter', () => {
     expect(authority.snapshot()).toEqual(snapshot(actor(alice, 'a')))
   })
 
+  it('refuses a bed to an actor whose health reached zero until it is above zero again', () => {
+    const authority = makeAuthority(snapshot(actor(alice, 'a'), actor(bob, 'b')), options())
+    expect(authority.setHealth(alice, 0)).toEqual([])
+    expect(authority.execute(command(alice, 'a', 'sleep-dead', 0), context)).toEqual({
+      accepted: false, requestId: 'sleep-dead', revision: 0, reason: 'actor-dead',
+    })
+    expect(authority.setHealth(alice, 20)).toEqual([])
+    expect(authority.execute(command(alice, 'a', 'sleep-alive', 0), context)).toMatchObject({ accepted: true, revision: 1 })
+  })
+
+  it('wakes only the sleeper whose health reached zero', () => {
+    const third = PlayerId.make('third')
+    const authority = makeAuthority(snapshot(actor(alice, 'a'), actor(bob, 'b'), actor(third, 'c')), options())
+    authority.execute(command(alice, 'a', 'sleep-a', 0), context)
+    authority.execute(command(bob, 'b', 'sleep-b', 1), context)
+    expect(authority.setHealth(alice, 5)).toEqual([])
+    expect(authority.snapshot().revision).toBe(2)
+
+    expect(authority.setHealth(alice, 0)).toEqual([
+      { _tag: 'ActorSleepChanged', actor: alice, sleeping: null },
+      { _tag: 'SleepProgress', sleeping: 1, required: 3, connected: 3, ready: false },
+    ])
+    expect(authority.snapshot().revision).toBe(3)
+    expect(authority.snapshot().actors.map(({ player, health, sleeping }) => ({ player, health, asleep: sleeping !== undefined }))).toEqual([
+      { player: alice, health: 0, asleep: false },
+      { player: bob, health: 20, asleep: true },
+      { player: third, health: 20, asleep: false },
+    ])
+    expect(authority.setHealth(PlayerId.make('absent'), 0)).toEqual([])
+  })
+
   it('removes sleepers on disconnect and restores snapshot state on rejoin', () => {
     const authority = makeAuthority(snapshot(actor(alice, 'a'), actor(bob, 'b')), options(100))
     authority.execute(command(alice, 'a', 'sleep-a', 0), context)

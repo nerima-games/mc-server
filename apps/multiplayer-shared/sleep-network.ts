@@ -413,6 +413,19 @@ export class SleepAuthority {
     return decision.events
   }
 
+  /** Records an actor's health after a death or a respawn. A sleeper whose health reaches zero wakes. */
+  setHealth(actor: PlayerId, health: number): ReadonlyArray<SurvivalEvent> {
+    const { snapshot, roster } = this.#state
+    const actors = snapshot.actors.map((candidate) => candidate.player === actor ? { ...candidate, health } : candidate)
+    if (health > 0 || !isSleeper(roster, actor)) {
+      this.#state = { snapshot: { ...snapshot, actors }, roster }
+      return []
+    }
+    const decision = this.#progress([{ _tag: 'ActorSleepChanged', actor, sleeping: null }], actors, leaveSleep(roster, actor))
+    this.#commit(decision)
+    return decision.events
+  }
+
   rejoin(actor: PlayerId, previousSession: string, nextSession: string): boolean {
     if (nextSession.length === 0) return false
     const { snapshot, roster } = this.#state

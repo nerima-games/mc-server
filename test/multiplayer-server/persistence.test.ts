@@ -16,7 +16,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { makeMultiplayerServerCore, type MultiplayerServerState } from '../../apps/multiplayer-server/core'
 import { makeMultiplayerServerCoreParts } from '../../apps/multiplayer-server/entrypoints/core-parts'
-import { createLatestStatePersistence, loadServerState, writeServerState } from '../../apps/multiplayer-server/main'
+import { createLatestStatePersistence } from '../../apps/multiplayer-server/latest-state-persistence'
+import { loadServerState, writeServerState } from '../../apps/multiplayer-server/main'
 import { airTerrain } from './terrain'
 import { initialWitherRuntimeState, snapshotWitherRuntime, summonRuntimeWither } from '../../apps/multiplayer-shared/wither-runtime'
 

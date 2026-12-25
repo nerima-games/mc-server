@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createServer, type RequestListener, type Server as HttpServer } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
@@ -57,6 +57,7 @@ import { validateServerStatusEffects } from './brewing-stands.js'
 import { makeMultiplayerServerCoreParts } from './entrypoints/core-parts.js'
 import { loadLegacyPlayerClaims } from './legacy-player-claims.js'
 import { migrateLegacyBrewingState, migrateLegacyFurnaces, savedServerStateFailure, type SavedServerStateFailure } from './legacy-state.js'
+import { createRealmPersistence, REALMS, resolvePlayerRealms, type RealmStates } from './realm-persistence.js'
 import { createReconnectAuth } from './reconnect-auth.js'
 import { makeMultiplayerRedstoneRuntime } from './redstone-runtime.js'
 import { isAllowedWebSocketOrigin, resolveTransportSecurity } from './transport-security.js'
@@ -428,6 +429,17 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
       })
   if (playerPositionsValue !== undefined && playerPositions.length !== playerPositionsValue.length) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
 
+  const playerSequencesValue = state['playerSequences']
+  if (playerSequencesValue !== undefined && !Array.isArray(playerSequencesValue)) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
+  const playerSequences = playerSequencesValue === undefined
+    ? []
+    : playerSequencesValue.flatMap((entry: unknown) => {
+        if (!isRecord(entry) || !isNonNegativeSafeInteger(entry['sequence'])) return []
+        const player = Schema.decodeUnknownResult(PlayerIdSchema)(entry['player'])
+        return Result.isFailure(player) ? [] : [{ player: player.success, sequence: entry['sequence'] }]
+      })
+  if (playerSequencesValue !== undefined && playerSequences.length !== playerSequencesValue.length) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
+
   const eyeOfEnderRecoveriesValue = state['eyeOfEnderRecoveries']
   if (eyeOfEnderRecoveriesValue !== undefined && !Array.isArray(eyeOfEnderRecoveriesValue)) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
   const eyeOfEnderRecoveries = eyeOfEnderRecoveriesValue === undefined
@@ -617,6 +629,7 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
     entities: snapshot.entities ?? [],
     eyeOfEnderRecoveries,
     playerPositions,
+    playerSequences,
     ...(wither === undefined ? {} : { wither }),
     ...(witherRevision === undefined ? {} : { witherRevision }),
     levers,
@@ -688,64 +701,6 @@ export const writeServerState = async (
   return Result.succeed(undefined)
 }
 
-export type LatestStatePersistence<State> = {
-  readonly request: (state: State) => void
-  readonly drain: () => Promise<void>
-}
-
-export const createLatestStatePersistence = <State>(
-  write: (state: State) => Promise<void>,
-  onFailure: (failure: unknown) => void,
-): LatestStatePersistence<State> => {
-  let pending!: State
-  let hasPending = false
-  let running: Promise<void> | undefined
-  let failure: unknown
-  let failed = false
-
-  const start = (): void => {
-    if (running !== undefined || !hasPending || failed) return
-    let complete!: () => void
-    running = new Promise<void>((resolve) => { complete = resolve })
-    void (async () => {
-      while (hasPending) {
-        const state = pending
-        hasPending = false
-        try {
-          await write(state)
-        } catch (error: unknown) {
-          failure = error
-          failed = true
-          hasPending = false
-          onFailure(error)
-          return
-        }
-      }
-    })().finally(() => {
-      running = undefined
-      if (hasPending && !failed) start()
-      complete()
-    })
-  }
-
-  return {
-    request: (state) => {
-      if (failed) return
-      pending = state
-      hasPending = true
-      start()
-    },
-    drain: async () => {
-      if (failed) throw failure
-      while (running !== undefined || hasPending) {
-        start()
-        await running
-        if (failed) throw failure
-      }
-    },
-  }
-}
-
 const findSpawnAt = (
   blockAt: WorldBlockReader['blockAt'],
 ): Result.Result<BlockPos, MultiplayerServerCoreFailure> => {
@@ -796,15 +751,39 @@ export const startMultiplayerServer = async (
   const netherSpawnAt = netherSpawnResult.success
   const transportSecurity = resolveTransportSecurity(options)
   const stateFile = options.stateFile
-  const initialStateResult = stateFile === undefined
-    ? Result.succeed(undefined)
-    : await loadServerState(stateFile, options.worldId, options.seed)
-  if (Result.isFailure(initialStateResult)) return Result.fail(initialStateResult.failure)
-  const initialState = initialStateResult.success
+  const realmFiles = stateFile === undefined ? undefined : {
+    overworld: { path: stateFile, worldId: options.worldId },
+    nether: { path: `${stateFile}.nether`, worldId: 'nether' },
+    end: { path: `${stateFile}.end`, worldId: 'end' },
+  }
+  let savedStates: RealmStates = { overworld: undefined, nether: undefined, end: undefined }
+  if (realmFiles !== undefined) {
+    for (const realm of REALMS) {
+      const { path, worldId } = realmFiles[realm]
+      const loaded = await loadServerState(path, worldId, options.seed)
+      if (Result.isFailure(loaded)) return Result.fail(loaded.failure)
+      savedStates = { ...savedStates, [realm]: loaded.success }
+    }
+  }
   const legacyPlayerClaims = options.legacyPlayerClaimsFile === undefined
     ? undefined
     : await loadLegacyPlayerClaims(options.legacyPlayerClaimsFile)
   const reconnectAuth = await createReconnectAuth(stateFile)
+  const legacyPlayers = new Set(REALMS.map((realm) => savedStates[realm]).flatMap((state) => state === undefined ? [] : [
+    ...state.inventories.map(({ player }) => player),
+    ...state.vitals.map(({ player }) => player),
+    ...(state.playerPositions?.map(({ player }) => player) ?? []),
+  ]))
+  const { states: initialStates, superseded } = resolvePlayerRealms(savedStates)
+  if (realmFiles !== undefined) {
+    for (const { realm, players, state } of superseded) {
+      const { path, worldId } = realmFiles[realm]
+      const keptPath = `${path}.superseded-${createHash('sha256').update(JSON.stringify(state)).digest('hex')}.json`
+      const kept = await writeServerState(keptPath, worldId, options.seed, state)
+      if (Result.isFailure(kept)) return Result.fail(kept.failure)
+      console.warn('Multiplayer player records superseded', { players, path: keptPath })
+    }
+  }
   let persistenceFailed = false
   const onPersistenceFailure = (failure: unknown): void => {
     if (persistenceFailed) return
@@ -815,41 +794,12 @@ export const startMultiplayerServer = async (
       if (shutdownFailure !== failure) console.error('Multiplayer server shutdown failed', { failure: shutdownFailure })
     })
   }
-  const persistence = stateFile === undefined
+  const persistence = realmFiles === undefined
     ? undefined
-    : createLatestStatePersistence(async (state: MultiplayerServerState) =>
-        Result.getOrThrow(await writeServerState(stateFile, options.worldId, options.seed, state)),
-        onPersistenceFailure,
-      )
-  const endStateFile = stateFile === undefined ? undefined : `${stateFile}.end`
-  const endInitialStateResult = endStateFile === undefined
-    ? Result.succeed(undefined)
-    : await loadServerState(endStateFile, 'end', options.seed)
-  if (Result.isFailure(endInitialStateResult)) return Result.fail(endInitialStateResult.failure)
-  const endInitialState = endInitialStateResult.success
-  const endPersistence = endStateFile === undefined
-    ? undefined
-    : createLatestStatePersistence(async (state: MultiplayerServerState) =>
-        Result.getOrThrow(await writeServerState(endStateFile, 'end', options.seed, state)),
-        onPersistenceFailure,
-      )
-  const netherStateFile = stateFile === undefined ? undefined : `${stateFile}.nether`
-  const netherInitialStateResult = netherStateFile === undefined
-    ? Result.succeed(undefined)
-    : await loadServerState(netherStateFile, 'nether', options.seed)
-  if (Result.isFailure(netherInitialStateResult)) return Result.fail(netherInitialStateResult.failure)
-  const netherInitialState = netherInitialStateResult.success
-  const legacyPlayers = new Set([initialState, netherInitialState, endInitialState].flatMap((state) => state === undefined ? [] : [
-    ...state.inventories.map(({ player }) => player),
-    ...state.vitals.map(({ player }) => player),
-    ...(state.playerPositions?.map(({ player }) => player) ?? []),
-  ]))
-  const netherPersistence = netherStateFile === undefined
-    ? undefined
-    : createLatestStatePersistence(async (state: MultiplayerServerState) =>
-        Result.getOrThrow(await writeServerState(netherStateFile, 'nether', options.seed, state)),
-        onPersistenceFailure,
-      )
+    : createRealmPersistence(initialStates, async (realm, state) => {
+        const { path, worldId } = realmFiles[realm]
+        Result.getOrThrow(await writeServerState(path, worldId, options.seed, state))
+      }, onPersistenceFailure)
   const endSpawnAt: BlockPos = { x: 0, y: 64, z: 0 }
   const overworldNetherPortalAt: BlockPos = { x: overworldSpawnAt.x - 1, y: overworldSpawnAt.y, z: overworldSpawnAt.z }
   const netherPortalAt: BlockPos = { x: netherSpawnAt.x + 1, y: netherSpawnAt.y, z: netherSpawnAt.z }
@@ -907,8 +857,8 @@ export const startMultiplayerServer = async (
     staticBlocks: [
       { at: overworldNetherPortalAt, block: 'nether_portal' },
     ],
-    ...(initialState === undefined ? {} : { initialState }),
-    ...(persistence === undefined ? {} : { onStateChanged: persistence.request }),
+    ...(initialStates.overworld === undefined ? {} : { initialState: initialStates.overworld }),
+    ...(persistence === undefined ? {} : { onStateChanged: (state) => persistence.request('overworld', state) }),
     ...(options.maxMoveDistance === undefined ? {} : { maxMoveDistance: options.maxMoveDistance }),
     onEndPortalUse: (clientId, command) => transferPlayer(clientId, overworldCore, endCore, endSpawnAt, command),
     onNetherPortalUse: (clientId, command) => transferPlayer(clientId, overworldCore, netherCore, netherSpawnAt, command),
@@ -924,8 +874,8 @@ export const startMultiplayerServer = async (
     parts: coreParts,
     spawnAt: netherSpawnAt,
     staticBlocks: [{ at: netherPortalAt, block: 'nether_portal' }],
-    ...(netherInitialState === undefined ? {} : { initialState: netherInitialState }),
-    ...(netherPersistence === undefined ? {} : { onStateChanged: netherPersistence.request }),
+    ...(initialStates.nether === undefined ? {} : { initialState: initialStates.nether }),
+    ...(persistence === undefined ? {} : { onStateChanged: (state) => persistence.request('nether', state) }),
     ...(options.maxMoveDistance === undefined ? {} : { maxMoveDistance: options.maxMoveDistance }),
     onNetherPortalUse: (clientId, command) => transferPlayer(clientId, netherCore, overworldCore, overworldSpawnAt, command),
   })
@@ -940,8 +890,8 @@ export const startMultiplayerServer = async (
     parts: coreParts,
     spawnAt: endSpawnAt,
     staticBlocks: endStaticBlocks,
-    ...(endInitialState === undefined ? {} : { initialState: endInitialState }),
-    ...(endPersistence === undefined ? {} : { onStateChanged: endPersistence.request }),
+    ...(initialStates.end === undefined ? {} : { initialState: initialStates.end }),
+    ...(persistence === undefined ? {} : { onStateChanged: (state) => persistence.request('end', state) }),
     ...(options.maxMoveDistance === undefined ? {} : { maxMoveDistance: options.maxMoveDistance }),
     onEndPortalUse: (clientId, command) => transferPlayer(clientId, endCore, overworldCore, overworldSpawnAt, command),
   })
@@ -1208,7 +1158,7 @@ export const startMultiplayerServer = async (
       server.close((error) => error === undefined ? resolve() : reject(error))
     }).then(async () => {
       await pendingServerTick
-      await Promise.all([persistence?.drain(), netherPersistence?.drain(), endPersistence?.drain()])
+      await persistence?.drain()
     })
     return closing
   }
