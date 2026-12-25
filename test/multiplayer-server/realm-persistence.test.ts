@@ -168,6 +168,7 @@ describe('a player held by the saves of two realms', () => {
     const { authority } = await joinServer(runtime)
     expect(authority.world).toBe('nether')
     expect(firstItem(authority)).toBe('stone')
+    await nextCommits(join(directory, 'state.json.end'), 1)
     await stop(runtime)
     expect((await stateOf(join(directory, 'state.json.end'))).inventories).toEqual([])
     expect(await readFile(kept, 'utf8')).toBe(written)

@@ -32,7 +32,7 @@ import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, ty
 import { aabbOfCollisionShape, blockAABB, centreOfFoot, collidesWith, entityAABB, FootY, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
 import { ContainerSlotSchema, applyRedstoneHostEvents, type RedstoneWorldRuntimeService, type RedstoneHostLookup, type RedstoneHostWritePort, PistonBlockOffsetSchema, pistonPositionAt, validatePistonPlan, type PistonCellRead, type PistonMovementPlan } from '@nerima-games/mx-redstone'
 import { blockIndex, readBlock, type Chunk, type ChunkWithBlockStates, CHUNK_HEIGHT, CHUNK_VOLUME, END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, getBlockAt, nearestStrongholdSite, NoiseSeed as WorldgenNoiseSeed, type ChunkSource, type ChunkStoreApi, type ChunkStoreError, type ChunkPersistenceError, type Dimension, type ChunkBiomeType, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
-import { advanceFurnace, DEFAULT_TICK_DURATION, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
+import { advanceFurnace, DEFAULT_TICK_DURATION, durability, durabilityForItem, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
 import {
   BLAZE_KIND,
   BLAZE_XP_REWARD,
@@ -127,6 +127,12 @@ import {
   DEFAULT_BLOCK_REACH,
   DEFAULT_SURVIVAL_DIFFICULTY,
   resolveFoodUse,
+  applyArmorToDamage,
+  armorDurabilityWearFromPreMitigationDamage,
+  armorPointsForEquipment,
+  durabilityWearWithEnchantments,
+  meleeDamageForItem,
+  meleeDamageWithEnchantments,
   type InvalidFoodItemId,
   type SurvivalActivityInput,
   type SurvivalHungerError,
@@ -1003,6 +1009,21 @@ const BLOCK_INTERACTION_RANGE = 5
 const WITHER_INTERACTION_RANGE = 5
 const WITHER_ATTACK_DAMAGE = 4
 const WITHER_ATTACK_COOLDOWN_MS = 500
+/** Feet-to-feet distance within which a player can act on an entity or another player. */
+const ENTITY_INTERACTION_RANGE = 5
+const PLAYER_HURT_IMMUNITY_MS = 500
+/** The armour pieces as mc-sim equipment; armour points read only the item in each slot. */
+const wornArmor = (equipment: MutableInventoryState['equipment']): Parameters<typeof armorPointsForEquipment>[0] => {
+  const piece = (stack: MutableInventoryState['equipment']['head']) => {
+    if (stack === null || !isItemType(stack.item)) return null
+    // cloneEquipmentState and equipInventoryItem store every worn piece with a valid durability.
+    const worn = stack.durability ?? Option.getOrThrow(Option.fromNullishOr(durabilityForItem(stack.item)))
+    return Result.getOrThrow(equipmentItem(Result.getOrThrow(itemStack(stack.item, 1)), Result.getOrThrow(durability(worn.current, worn.max))))
+  }
+  return { slots: { head: piece(equipment.head), chest: piece(equipment.chest), legs: piece(equipment.legs), feet: piece(equipment.feet), offhand: null } }
+}
+const MELEE_TOOL_WEAR = 1
+const isMeleeTool = (item: string): boolean => /_(?:sword|axe|pickaxe|shovel|hoe)$/.test(item)
 const WITHER_TARGET_RANGE = 64
 const ENDER_DRAGON_INTERACTION_RANGE = 8
 const ENDER_DRAGON_ATTACK_DAMAGE = 4
@@ -1099,6 +1120,7 @@ const isAuthoritativeCommand = (message: NetworkMessage): message is Authoritati
   message._tag === 'FurnaceCommand' ||
   message._tag === 'VillagerTradeCommand' ||
   message._tag === 'EntityAttackCommand' ||
+  message._tag === 'PlayerAttackCommand' ||
   message._tag === 'EntityPickupCommand' ||
     message._tag === 'BowUseCommand' ||
     message._tag === 'ThrowEyeOfEnderCommand' ||
@@ -1584,6 +1606,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   let simulationTick = 0
   let simulationElapsedSecs = 0
   const environmentalContactDamageStates = new Map<PlayerId, EnvironmentalContactDamageState>()
+  const lastPlayerHurtMs = new Map<PlayerId, number>()
   let witherRevision = options.initialState?.witherRevision ?? 0
   let witherState: WitherRuntimeState = restoreWitherRuntime(options.initialState?.wither)
   const witherCommandResults = new Map<string, Extract<WitherWireMessage, { readonly _tag: 'WitherCommandResult' }>>()
@@ -1869,6 +1892,56 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     else names.set(slot, metadata.name)
     if (metadata.enchantment === null) items.delete(slot)
     else items.set(slot, metadata.enchantment)
+  }
+
+  /** The slot's durability after `wear`, less what Unbreaking spares; `null` once the item breaks. */
+  const durabilityAfterWear = (
+    before: Readonly<{ current: number; max: number }>,
+    wear: number,
+    enchantment: EnchantedItem | null,
+    itemKind: 'tool' | 'armor',
+    rollKey: string,
+  ): Readonly<{ current: number; max: number }> | null => {
+    const rolls = Array.from({ length: wear }, (_, index) => deterministicRoll(`${rollKey}:${String(index)}`))
+    const current = before.current - durabilityWearWithEnchantments(wear, enchantment ?? [], rolls, itemKind)
+    return current <= 0 ? null : { ...before, current }
+  }
+  const metadataAfterWear = (
+    metadata: Readonly<{ name: string | null; enchantment: EnchantedItem | null }>,
+    durability: Readonly<{ current: number; max: number }> | null,
+  ): Readonly<{ name: string | null; enchantment: EnchantedItem | null }> => durability === null
+    ? { name: null, enchantment: null }
+    : { ...metadata, enchantment: metadata.enchantment === null ? null : { ...metadata.enchantment, durability: { ...durability } } }
+
+  /** Wears the tool that struck; `false` when the slot holds nothing a blow wears. */
+  const wearMeleeTool = (player: PlayerId, inventory: MutableInventoryState, slot: number, rollKey: string): boolean => {
+    const stack = inventory.slots[slot]
+    if (stack === null || stack === undefined || !isItemType(stack.item) || !isMeleeTool(stack.item)) return false
+    // A picked-up stack carries its own durability, and a crafted one has none recorded yet.
+    const before = inventory.durability[slot] ?? stack.durability ?? durabilityForItem(stack.item)
+    if (before === null) return false
+    const metadata = inventorySlotMetadata(player, slot)
+    const after = durabilityAfterWear(before, MELEE_TOOL_WEAR, metadata.enchantment, 'tool', rollKey)
+    // A death drops the stack itself, so the stack must hold the worn durability too.
+    inventory.slots[slot] = after === null ? null : { ...stack, durability: after }
+    inventory.durability[slot] = after
+    if (metadata.name !== null || metadata.enchantment !== null) setInventorySlotMetadata(player, slot, metadataAfterWear(metadata, after))
+    return true
+  }
+  /** Wears each armour piece one blow struck; `false` when the player wears none. */
+  const wearArmor = (player: PlayerId, inventory: MutableInventoryState, wear: number, rollKey: string): boolean => {
+    let worn = false
+    for (const slot of EQUIPMENT_SLOTS) {
+      const stack = inventory.equipment[slot]
+      const before = stack?.durability
+      if (slot === 'offhand' || stack === null || before === undefined) continue
+      const metadata = equipmentSlotMetadata(player, slot)
+      const after = durabilityAfterWear(before, wear, metadata.enchantment, 'armor', `${rollKey}:${slot}`)
+      inventory.equipment[slot] = after === null ? null : { ...stack, durability: after }
+      if (metadata.name !== null || metadata.enchantment !== null) setEquipmentSlotMetadata(player, slot, metadataAfterWear(metadata, after))
+      worn = true
+    }
+    return worn
   }
 
   const witherSnapshot = (): WitherWireMessage => ({
@@ -3359,7 +3432,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (entity === undefined) return { accepted: false, reason: 'resource-not-found' }
         if (entity._tag !== 'living') return { accepted: false, reason: 'invalid-command' }
         const actor = players.get(message.player)
-        if (actor === undefined || (actor.at.x - entity.at.x) ** 2 + (actor.at.y - entity.at.y) ** 2 + (actor.at.z - entity.at.z) ** 2 > 25) {
+        const actorVitals = vitals.get(message.player)
+        if (actorVitals !== undefined && actorVitals.health <= 0) return { accepted: false, reason: 'invalid-command' }
+        if (actor === undefined || (actor.at.x - entity.at.x) ** 2 + (actor.at.y - entity.at.y) ** 2 + (actor.at.z - entity.at.z) ** 2 > ENTITY_INTERACTION_RANGE ** 2) {
           return { accepted: false, reason: 'out-of-range' }
         }
         const health = entity.health - 4
@@ -3406,6 +3481,69 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           }] : []),
         ] }
       }
+      case 'PlayerAttackCommand': {
+        if (message.target === message.player) return { accepted: false, reason: 'invalid-command' }
+        const actor = players.get(message.player)
+        const actorVitals = vitals.get(message.player)
+        const target = players.get(message.target)
+        const targetVitals = vitals.get(message.target)
+        const targetInventory = inventories.get(message.target)
+        if (actor === undefined || actorVitals === undefined || target === undefined || targetVitals === undefined || targetInventory === undefined) {
+          return { accepted: false, reason: 'resource-not-found' }
+        }
+        if (actorVitals.health <= 0) return { accepted: false, reason: 'invalid-command' }
+        if (targetVitals.health <= 0) return { accepted: false, reason: 'entity-dead' }
+        if (actor.world !== target.world
+          || Math.hypot(actor.at.x - target.at.x, actor.at.y - target.at.y, actor.at.z - target.at.z) > ENTITY_INTERACTION_RANGE) {
+          return { accepted: false, reason: 'out-of-range' }
+        }
+        const nowMs = options.now?.() ?? Date.now()
+        const lastHurtMs = lastPlayerHurtMs.get(message.target)
+        if (lastHurtMs !== undefined && nowMs - lastHurtMs < PLAYER_HURT_IMMUNITY_MS) {
+          return { accepted: false, reason: 'invalid-command' }
+        }
+        const held = inventory.slots[message.heldSlot]?.item
+        const baseDamage = Result.getOrThrow(meleeDamageForItem(held !== undefined && isItemType(held) ? held : null))
+        const enchanted = enchantments.get(message.player)?.items.get(message.heldSlot)
+        // DeathCause has no player cause; 'mob' is its armour-mitigated melee blow.
+        const blow = { amount: enchanted === undefined ? baseDamage : meleeDamageWithEnchantments(baseDamage, enchanted), cause: 'mob' } as const
+        const damage = applyArmorToDamage(
+          blow,
+          armorPointsForEquipment(wornArmor(targetInventory.equipment)),
+          0,
+          [...(equipmentEnchantments.get(message.target)?.values() ?? [])],
+        ).amount
+        lastPlayerHurtMs.set(message.target, nowMs)
+        targetVitals.health = Math.max(0, targetVitals.health - damage)
+        const died = targetVitals.health <= 0
+        const rollKey = `${String(options.seed)}:${String(message.player)}:${String(message.commandId)}:wear`
+        const worn = [
+          ...(wearMeleeTool(message.player, inventory, message.heldSlot, `${rollKey}:weapon`) ? [{ player: message.player, inventory }] : []),
+          ...(wearArmor(message.target, targetInventory, armorDurabilityWearFromPreMitigationDamage(blow), `${rollKey}:armor`)
+            ? [{ player: message.target, inventory: targetInventory }]
+            : []),
+        ]
+        return {
+          accepted: true,
+          deltas: (nextRevision) => [
+            ...worn.map((entry) => ({
+              _tag: 'PlayerInventoryDelta' as const,
+              world: target.world,
+              revision: nextRevision,
+              player: entry.player,
+              state: inventorySnapshot(entry.inventory),
+            })),
+            ...applyPlayerDeaths(died ? [message.target] : [], nextRevision),
+            {
+              _tag: 'PlayerVitalsDelta' as const,
+              world: target.world,
+              revision: nextRevision,
+              player: message.target,
+              state: vitalsSnapshot(targetVitals),
+            },
+          ],
+        }
+      }
       case 'EntityPickupCommand': {
         const entity = entities.get(message.entityId)
         if (entity === undefined) return { accepted: false, reason: 'resource-not-found' }
@@ -3415,7 +3553,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const droppedItem = entity.stack.item
         if (!isItemType(droppedItem)) return { accepted: false, reason: 'invalid-command' }
         const actor = players.get(message.player)
-        if (actor === undefined || (actor.at.x - entity.at.x) ** 2 + (actor.at.y - entity.at.y) ** 2 + (actor.at.z - entity.at.z) ** 2 > 25) {
+        if (actor === undefined || (actor.at.x - entity.at.x) ** 2 + (actor.at.y - entity.at.y) ** 2 + (actor.at.z - entity.at.z) ** 2 > ENTITY_INTERACTION_RANGE ** 2) {
           return { accepted: false, reason: 'out-of-range' }
         }
 
@@ -3996,7 +4134,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       return { accepted: true, message }
     }
     for (const delta of deltas) broadcast(delta)
-    if (message._tag === 'PlayerInventoryCommand' || message._tag === 'EntityPickupCommand') {
+    if (message._tag === 'PlayerInventoryCommand' || message._tag === 'EntityPickupCommand' || message._tag === 'PlayerAttackCommand') {
       sendAnvil(client, anvilNamesDelta(message.player))
       sendEnchanting(client, enchantmentsDelta(message.player))
     }

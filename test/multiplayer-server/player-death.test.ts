@@ -1,4 +1,4 @@
-import { CommandId, decodeFrame, encodeFrame, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
+import { CommandId, decodeFrame, encodeFrame, EntityId, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
 import { Result } from 'effect'
 import { describe, expect, it } from 'vitest'
 
@@ -64,7 +64,7 @@ const fixture = (metadata: Partial<MultiplayerServerState> = {}) => {
     const decoded = decodeFrame(frame, replicatedOwners)
     return Result.isSuccess(decoded) ? [decoded.success] : []
   })
-  return { server, frames, saves, join, respawn, kill, events, enterSleep, sleepRejection, network }
+  return { server, frames, saves, send, join, respawn, kill, events, enterSleep, sleepRejection, network }
 }
 
 const dead = (player: PlayerId): Pick<MultiplayerServerState, 'vitals'> =>
@@ -139,5 +139,28 @@ describe('sleeping while dead', () => {
     expect(f.enterSleep(bob, 2).accepted).toBe(true)
     expect(f.events().filter(({ _tag }) => _tag === 'NightSkipped')).toEqual([])
     expect(f.saves.at(-1)?.timeWeather.timeOfDay).toBe(13_000)
+  })
+})
+
+describe('attacking a mob while dead', () => {
+  it('refuses the blow until the player respawns', () => {
+    const cow = EntityId.make('cow-1')
+    const f = fixture({
+      entities: [{ _tag: 'living', entityId: cow, entityType: 'cow', at: { x: 1, y: 64, z: 0 }, health: 10, maxHealth: 10 }],
+    })
+    f.join(alice)
+    f.kill(alice)
+    const attack = (commandId: string) => f.send(alice, {
+      _tag: 'EntityAttackCommand', commandId: CommandId.make(commandId), player: alice, world,
+      expectedRevision: f.server.snapshot().revision, entityId: cow, heldSlot: 0,
+    })
+    const cowHealth = () => f.saves.at(-1)?.entities?.flatMap((entity) => entity._tag === 'living' ? [entity.health] : [])
+
+    expect(attack('dead-blow')).toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(cowHealth()).toEqual([10])
+
+    expect(f.respawn(alice).accepted).toBe(true)
+    expect(attack('living-blow').accepted).toBe(true)
+    expect(cowHealth()).toEqual([6])
   })
 })
