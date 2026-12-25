@@ -23,6 +23,10 @@ The CLI saves state to the following default path:
 
 `--state-file` overrides `MULTIPLAYER_STATE_FILE`, which overrides the default. Direct API callers can omit `stateFile` to keep state in memory.
 
+The Nether and the End are saved next to this file, with `.nether` and `.end` appended to its name.
+
+A player belongs to one realm. If more than one realm's save holds the same player at startup, the server uses the record from the realm they moved to last. Saves from 0.3.2 and earlier do not record the order of moves; for those, the server uses the overworld, then the Nether, then the End. Each record it does not use is first written to `<save file>.superseded-<hash>.json`, and its path is logged. The server never reads, changes, or deletes these files. To restore a record, stop the server and copy the player's entries from that file into the realm's save, and remove the player's entries from the other realms' saves.
+
 Import shared helpers from the `shared` subpath:
 
 ```ts

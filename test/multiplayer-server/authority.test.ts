@@ -5088,3 +5088,89 @@ describe('multiplayer server authoritative state', () => {
     }))
   })
 })
+
+describe('the durability of items a death drops', () => {
+  const alice = playerId('alice')
+  const world = worldId('world-1')
+  const holding = (slots: MultiplayerServerState['inventories'][number]['state']['slots']): MultiplayerServerState => ({
+    ...initialState(),
+    vitals: [{ player: alice, state: { health: 20, hunger: 20, experience: 100 } }],
+    inventories: [{ player: alice, state: { slots, selectedSlot: 0 } }],
+  })
+  const revisionOf = (fixture: ReturnType<typeof makeFixture>): number => fixture.server.snapshot().revision
+  const heldBefore = (fixture: ReturnType<typeof makeFixture>) =>
+    fixture.persisted.at(-1)?.inventories.find(({ player }) => player === alice)?.state.slots[0]
+  const dropsOfDeath = (fixture: ReturnType<typeof makeFixture>, item: string) => {
+    fixture.sent.length = 0
+    expect(fixture.receiveDamage({
+      _tag: 'PlayerDamageCommand', commandId: 'lethal', player: 'alice', world: 'world-1',
+      expectedRevision: revisionOf(fixture), amount: 20,
+    }).accepted).toBe(true)
+    return messages(fixture.sent).flatMap((message) =>
+      message._tag === 'EntitySpawnDelta' && message.entity._tag === 'item-drop' && message.entity.stack.item === item
+        ? [message.entity.stack]
+        : [])
+  }
+
+  it('drops a weapon that was worn and then repaired at its repaired durability', () => {
+    const fixture = makeFixture(holding([
+      { item: 'iron_sword', count: 1, durability: { current: 250, max: 250 } }, { item: 'iron_ingot', count: 4 }, null,
+    ]))
+    expect(fixture.server.connect('socket-b', () => undefined)).toBe(true)
+    expect(fixture.server.receive('socket-b', frame({
+      _tag: 'PlayerJoin', player: playerId('bob'), name: playerName('Bob'), at: { x: 0, y: 64, z: 0 },
+    })).accepted).toBe(true)
+    expect(fixture.receive({
+      _tag: 'PlayerAttackCommand', commandId: commandId('wear'), player: alice, world,
+      expectedRevision: revisionOf(fixture), target: playerId('bob'), heldSlot: 0,
+    }).accepted).toBe(true)
+    expect(heldBefore(fixture)?.durability).toEqual({ current: 249, max: 250 })
+    expect(fixture.receiveAnvil({
+      _tag: 'AnvilCommand', commandId: 'repair', player: 'alice', world: 'world-1',
+      expectedRevision: revisionOf(fixture), slot: 0, name: '',
+    }).accepted).toBe(true)
+    expect(heldBefore(fixture)?.durability).toEqual({ current: 250, max: 250 })
+
+    expect(dropsOfDeath(fixture, 'iron_sword')).toEqual([{ item: 'iron_sword', count: 1, durability: { current: 250, max: 250 } }])
+  })
+
+  it('drops a bow that was fired at its worn durability', () => {
+    let now = 0
+    const fixture = makeFixture(holding([
+      { item: 'bow', count: 1, durability: { current: 100, max: 384 } }, { item: 'arrow', count: 2 }, null,
+    ]), undefined, 'normal', { now: () => now })
+    for (const action of ['start', 'release'] as const) {
+      expect(fixture.receive({
+        _tag: 'BowUseCommand', commandId: commandId(`bow-${action}`), player: alice, world,
+        expectedRevision: revisionOf(fixture), action,
+      }).accepted).toBe(true)
+      now += 1_000
+    }
+    expect(heldBefore(fixture)?.durability).toEqual({ current: 99, max: 384 })
+
+    expect(dropsOfDeath(fixture, 'bow')).toEqual([{ item: 'bow', count: 1, durability: { current: 99, max: 384 } }])
+  })
+
+  it('drops a fishing rod that landed a catch at its worn durability', () => {
+    const fixture = makeFixture(holding([
+      { item: 'fishing_rod', count: 1, durability: { current: 64, max: 64 } }, null, null,
+    ]), undefined, 'normal', {
+      chunkSource: terrainFrom((at) => at.x === 0 && at.y === 65 && at.z < 0 && at.z >= -5 ? 'water' : null),
+    })
+    const fish = (action: 'cast' | 'reel'): void => {
+      expect(fixture.receive({
+        _tag: 'FishingCommand', action, commandId: commandId(`${action}-fishing`), player: alice, world,
+        expectedRevision: revisionOf(fixture),
+      }).accepted).toBe(true)
+    }
+    const bitten = (): boolean => messages(fixture.sent).some((message) =>
+      message._tag === 'PlayerFishingDelta' && message.state.phase === 'bite')
+    fish('cast')
+    for (let second = 0; second < 30 && !bitten(); second += 1) fixture.server.tick(1_000)
+    expect(bitten()).toBe(true)
+    fish('reel')
+    expect(heldBefore(fixture)?.durability).toEqual({ current: 63, max: 64 })
+
+    expect(dropsOfDeath(fixture, 'fishing_rod')).toEqual([{ item: 'fishing_rod', count: 1, durability: { current: 63, max: 64 } }])
+  })
+})

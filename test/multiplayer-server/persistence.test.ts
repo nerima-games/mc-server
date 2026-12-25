@@ -16,7 +16,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { makeMultiplayerServerCore, type MultiplayerServerState } from '../../apps/multiplayer-server/core'
 import { makeMultiplayerServerCoreParts } from '../../apps/multiplayer-server/entrypoints/core-parts'
-import { createLatestStatePersistence, loadServerState, writeServerState } from '../../apps/multiplayer-server/main'
+import { createLatestStatePersistence } from '../../apps/multiplayer-server/latest-state-persistence'
+import { loadServerState, writeServerState } from '../../apps/multiplayer-server/main'
 import { airTerrain } from './terrain'
 import { initialWitherRuntimeState, snapshotWitherRuntime, summonRuntimeWither } from '../../apps/multiplayer-shared/wither-runtime'
 
@@ -150,6 +151,7 @@ describe('multiplayer state file round trip', () => {
     villagerTrades: [],
     entities: [],
     eyeOfEnderRecoveries: [],
+    playerSequences: [{ player: alice, sequence: 3 }],
     playerPositions: [{
       player: alice,
       at: { x: 0, y: 64, z: 0 },

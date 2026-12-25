@@ -128,7 +128,9 @@ import {
   DEFAULT_SURVIVAL_DIFFICULTY,
   resolveFoodUse,
   applyArmorToDamage,
+  armorDurabilityWearFromPreMitigationDamage,
   armorPointsForEquipment,
+  durabilityWearWithEnchantments,
   meleeDamageForItem,
   meleeDamageWithEnchantments,
   type InvalidFoodItemId,
@@ -494,6 +496,8 @@ export interface MultiplayerServerState {
     at: BlockPos
     facing: Orientation
   }>>
+  /** How many times each player has moved between realms; a player without an entry has not moved since numbering began. */
+  readonly playerSequences?: ReadonlyArray<Readonly<{ player: PlayerId; sequence: number }>>
   readonly wither?: WitherRuntimeSnapshot
   readonly witherRevision?: number
   readonly enderDragon?: EnderDragonEncounterSnapshot
@@ -1018,6 +1022,8 @@ const wornArmor = (equipment: MutableInventoryState['equipment']): Parameters<ty
   }
   return { slots: { head: piece(equipment.head), chest: piece(equipment.chest), legs: piece(equipment.legs), feet: piece(equipment.feet), offhand: null } }
 }
+const MELEE_TOOL_WEAR = 1
+const isMeleeTool = (item: string): boolean => /_(?:sword|axe|pickaxe|shovel|hoe)$/.test(item)
 const WITHER_TARGET_RANGE = 64
 const ENDER_DRAGON_INTERACTION_RANGE = 8
 const ENDER_DRAGON_ATTACK_DAMAGE = 4
@@ -1177,6 +1183,7 @@ export interface MultiplayerServerCore {
 export interface RealmTransferPlayer {
   readonly player: PlayerId
   readonly name: PlayerSnapshot['name']
+  readonly sequence: number
   readonly facing: Orientation
   readonly inventory: InventoryState
   readonly vitals: VitalsState
@@ -1370,6 +1377,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       at: { ...at },
       facing: { ...facing },
     }]),
+  )
+  const playerSequences = new Map<PlayerId, number>(
+    (options.initialState?.playerSequences ?? []).map(({ player, sequence }) => [player, sequence]),
   )
   const playerClients = new Map<PlayerId, ClientId>()
   const movementBudgets = new Map<PlayerId, MovementBudget>()
@@ -1884,6 +1894,55 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     else items.set(slot, metadata.enchantment)
   }
 
+  /** The slot's durability after `wear`, less what Unbreaking spares; `null` once the item breaks. */
+  const durabilityAfterWear = (
+    before: Readonly<{ current: number; max: number }>,
+    wear: number,
+    enchantment: EnchantedItem | null,
+    itemKind: 'tool' | 'armor',
+    rollKey: string,
+  ): Readonly<{ current: number; max: number }> | null => {
+    const rolls = Array.from({ length: wear }, (_, index) => deterministicRoll(`${rollKey}:${String(index)}`))
+    const current = before.current - durabilityWearWithEnchantments(wear, enchantment ?? [], rolls, itemKind)
+    return current <= 0 ? null : { ...before, current }
+  }
+  const metadataAfterWear = (
+    metadata: Readonly<{ name: string | null; enchantment: EnchantedItem | null }>,
+    durability: Readonly<{ current: number; max: number }> | null,
+  ): Readonly<{ name: string | null; enchantment: EnchantedItem | null }> => durability === null
+    ? { name: null, enchantment: null }
+    : { ...metadata, enchantment: metadata.enchantment === null ? null : { ...metadata.enchantment, durability: { ...durability } } }
+
+  /** Wears the tool that struck; `false` when the slot holds nothing a blow wears. */
+  const wearMeleeTool = (player: PlayerId, inventory: MutableInventoryState, slot: number, rollKey: string): boolean => {
+    const stack = inventory.slots[slot]
+    if (stack === null || stack === undefined || !isItemType(stack.item) || !isMeleeTool(stack.item)) return false
+    // A picked-up stack carries its own durability, and a crafted one has none recorded yet.
+    const before = inventory.durability[slot] ?? stack.durability ?? durabilityForItem(stack.item)
+    if (before === null) return false
+    const metadata = inventorySlotMetadata(player, slot)
+    const after = durabilityAfterWear(before, MELEE_TOOL_WEAR, metadata.enchantment, 'tool', rollKey)
+    if (after === null) inventory.slots[slot] = null
+    inventory.durability[slot] = after
+    if (metadata.name !== null || metadata.enchantment !== null) setInventorySlotMetadata(player, slot, metadataAfterWear(metadata, after))
+    return true
+  }
+  /** Wears each armour piece one blow struck; `false` when the player wears none. */
+  const wearArmor = (player: PlayerId, inventory: MutableInventoryState, wear: number, rollKey: string): boolean => {
+    let worn = false
+    for (const slot of EQUIPMENT_SLOTS) {
+      const stack = inventory.equipment[slot]
+      const before = stack?.durability
+      if (slot === 'offhand' || stack === null || before === undefined) continue
+      const metadata = equipmentSlotMetadata(player, slot)
+      const after = durabilityAfterWear(before, wear, metadata.enchantment, 'armor', `${rollKey}:${slot}`)
+      inventory.equipment[slot] = after === null ? null : { ...stack, durability: after }
+      if (metadata.name !== null || metadata.enchantment !== null) setEquipmentSlotMetadata(player, slot, metadataAfterWear(metadata, after))
+      worn = true
+    }
+    return worn
+  }
+
   const witherSnapshot = (): WitherWireMessage => ({
     _tag: 'WitherSnapshot',
     revision: witherRevision,
@@ -2169,6 +2228,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       at: { ...position.at },
       facing: { ...position.facing },
     })),
+    playerSequences: [...playerSequences].map(([player, sequence]) => ({ player, sequence })),
     wither: snapshotWitherRuntime(witherState),
     witherRevision,
     enderDragon: enderDragonState,
@@ -2615,7 +2675,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const inventory = inventories.get(player)
       const playerVitals = vitals.get(player)
       if (presence === undefined || inventory === undefined || playerVitals === undefined) continue
-      for (const [slot, stack] of inventory.slots.entries()) {
+      for (const [slot, stack] of inventorySnapshot(inventory).slots.entries()) {
         if (stack === null) continue
         const entity: AuthoritativeEntityState = {
           _tag: 'item-drop',
@@ -2653,6 +2713,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       inventory.slots.fill(null)
       inventory.durability.fill(null)
       playerVitals.experience = 0
+      const sleepEvents = sleepAuthority.setHealth(player, playerVitals.health)
+      // A death only lowers the sleeper count, so no night is skipped and the revision does not advance.
+      Result.getOrThrow(publishSleepEvents(sleepAuthority.snapshot().revision, sleepEvents))
       deltas.push({
         _tag: 'PlayerInventoryDelta',
         world: presence.world,
@@ -2734,7 +2797,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (!plan.accepted) return plan
     const stepped = plan.operation(options.parts.survivalHunger, before.success)
     if (Result.isFailure(stepped)) return { accepted: false, reason: 'invalid-command', failure: hungerFailure(stepped.failure) }
-    let nextEffects = statusEffects.get(message.player) ?? emptyStatusEffectState()
+    const respawning = message.action === 'respawn'
+    const currentEffects = statusEffects.get(message.player) ?? emptyStatusEffectState()
+    const effectsChange = plan.effects.length > 0 || (respawning && currentEffects.effects.length > 0)
+    let nextEffects = respawning ? emptyStatusEffectState() : currentEffects
     for (const effect of plan.effects) {
       // Status-effect state is load-validated or an mx-gameplay result, and resolveFoodUse validated the application.
       nextEffects = Result.getOrThrow(applyStatusEffect(nextEffects, effect)).state
@@ -2743,16 +2809,19 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (Result.isFailure(visibleEffects)) return { accepted: false, reason: 'invalid-command', failure: visibleEffects.failure }
     const effectsRevision = revisionAfter(1)
     if (Result.isFailure(effectsRevision)) return { accepted: false, reason: 'invalid-command', failure: effectsRevision.failure }
-    const effectsFrames = Result.all(plan.effects.length === 0 ? [] : [encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player: message.player, state: visibleEffects.success })])
+    const effectsFrames = Result.all(!effectsChange ? [] : [encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player: message.player, state: visibleEffects.success })])
     if (Result.isFailure(effectsFrames)) return { accepted: false, reason: 'invalid-command', failure: effectsFrames.failure }
-    const respawnedPlayer = message.action === 'respawn' ? players.get(message.player) : undefined
+    const respawnedPlayer = respawning ? players.get(message.player) : undefined
     if (respawnedPlayer !== undefined) {
       const placed = writePositions([{ _tag: 'player', presence: respawnedPlayer, at: options.spawnAt, facing: respawnedPlayer.facing }])
       if (Result.isFailure(placed)) return { accepted: false, reason: 'invalid-command', failure: placed.failure }
     }
     commitHunger(message.player, playerVitals, stepped.success)
-    if (plan.effects.length > 0) statusEffects.set(message.player, nextEffects)
-    if (message.action === 'respawn') playerVitals.experience = 0
+    if (effectsChange) statusEffects.set(message.player, nextEffects)
+    if (respawning) {
+      playerVitals.experience = 0
+      sleepAuthority.setHealth(message.player, playerVitals.health)
+    }
     const consumedSlot = plan.consumedSlot
     if (consumedSlot !== undefined) {
       // planEat located a stack in this slot before the step ran.
@@ -3362,6 +3431,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (entity === undefined) return { accepted: false, reason: 'resource-not-found' }
         if (entity._tag !== 'living') return { accepted: false, reason: 'invalid-command' }
         const actor = players.get(message.player)
+        const actorVitals = vitals.get(message.player)
+        if (actorVitals !== undefined && actorVitals.health <= 0) return { accepted: false, reason: 'invalid-command' }
         if (actor === undefined || (actor.at.x - entity.at.x) ** 2 + (actor.at.y - entity.at.y) ** 2 + (actor.at.z - entity.at.z) ** 2 > ENTITY_INTERACTION_RANGE ** 2) {
           return { accepted: false, reason: 'out-of-range' }
         }
@@ -3434,8 +3505,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const baseDamage = Result.getOrThrow(meleeDamageForItem(held !== undefined && isItemType(held) ? held : null))
         const enchanted = enchantments.get(message.player)?.items.get(message.heldSlot)
         // DeathCause has no player cause; 'mob' is its armour-mitigated melee blow.
+        const blow = { amount: enchanted === undefined ? baseDamage : meleeDamageWithEnchantments(baseDamage, enchanted), cause: 'mob' } as const
         const damage = applyArmorToDamage(
-          { amount: enchanted === undefined ? baseDamage : meleeDamageWithEnchantments(baseDamage, enchanted), cause: 'mob' },
+          blow,
           armorPointsForEquipment(wornArmor(targetInventory.equipment)),
           0,
           [...(equipmentEnchantments.get(message.target)?.values() ?? [])],
@@ -3443,9 +3515,23 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         lastPlayerHurtMs.set(message.target, nowMs)
         targetVitals.health = Math.max(0, targetVitals.health - damage)
         const died = targetVitals.health <= 0
+        const rollKey = `${String(options.seed)}:${String(message.player)}:${String(message.commandId)}:wear`
+        const worn = [
+          ...(wearMeleeTool(message.player, inventory, message.heldSlot, `${rollKey}:weapon`) ? [{ player: message.player, inventory }] : []),
+          ...(wearArmor(message.target, targetInventory, armorDurabilityWearFromPreMitigationDamage(blow), `${rollKey}:armor`)
+            ? [{ player: message.target, inventory: targetInventory }]
+            : []),
+        ]
         return {
           accepted: true,
           deltas: (nextRevision) => [
+            ...worn.map((entry) => ({
+              _tag: 'PlayerInventoryDelta' as const,
+              world: target.world,
+              revision: nextRevision,
+              player: entry.player,
+              state: inventorySnapshot(entry.inventory),
+            })),
             ...applyPlayerDeaths(died ? [message.target] : [], nextRevision),
             {
               _tag: 'PlayerVitalsDelta' as const,
@@ -4047,7 +4133,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       return { accepted: true, message }
     }
     for (const delta of deltas) broadcast(delta)
-    if (message._tag === 'PlayerInventoryCommand' || message._tag === 'EntityPickupCommand') {
+    if (message._tag === 'PlayerInventoryCommand' || message._tag === 'EntityPickupCommand' || message._tag === 'PlayerAttackCommand') {
       sendAnvil(client, anvilNamesDelta(message.player))
       sendEnchanting(client, enchantmentsDelta(message.player))
     }
@@ -5069,17 +5155,19 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (Result.isFailure(joined)) return { accepted: false, reason: 'invalid-command', failure: joined.failure }
       client.playerId = message.player
       playerClients.set(message.player, clientId)
+      ensurePlayerState(message.player)
+      // ensurePlayerState created the vitals entry for this player.
+      const playerVitals = Option.getOrThrow(Option.fromNullishOr(vitals.get(message.player)))
       const sleepSnapshot = sleepAuthority.addActor({
         player: message.player,
         session: String(message.player),
         position: authoritativeAt,
         gameMode: 'survival',
         inventory: [],
-        health: 20,
+        health: playerVitals.health,
         spawn: authoritativeAt,
         lastActionTick: 0,
       })
-      ensurePlayerState(message.player)
       notifyStateChanged()
       sendMessage(client, snapshot())
       client.send(blockSnapshot.success)
@@ -5459,6 +5547,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const transfer: RealmTransferPlayer = {
       player: player.player,
       name: player.name,
+      sequence: playerSequences.get(playerId) ?? 0,
       facing: { ...player.facing },
       inventory: inventorySnapshot(inventory),
       vitals: vitalsSnapshot(playerVitals),
@@ -5478,6 +5567,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     hungerPlayers.delete(playerId)
     hungerStates.delete(playerId)
     playerPositions.delete(playerId)
+    playerSequences.delete(playerId)
     notifyStateChanged()
     return Result.succeed(transfer)
   }
@@ -5502,6 +5592,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     playerClients.set(transfer.player, clientId)
     inventories.set(transfer.player, cloneInventory(transfer.inventory))
     vitals.set(transfer.player, { ...transfer.vitals })
+    playerSequences.set(transfer.player, transfer.sequence + 1)
     statusEffects.set(transfer.player, validatedEffects.success.state)
     anvilNames.set(transfer.player, new Map(transfer.anvilNames.map(({ slot, name }) => [slot, name])))
     enchantments.set(transfer.player, {
@@ -5515,7 +5606,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       position: { ...arrival.at },
       gameMode: 'survival',
       inventory: [],
-      health: 20,
+      health: transfer.vitals.health,
       spawn: { ...arrival.at },
       lastActionTick: 0,
     })
