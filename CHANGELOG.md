@@ -1,5 +1,11 @@
 # @nerima-games/mc-server
 
+## 0.3.4
+
+### Patch Changes
+
+- Pin `@nerima-games/mc-physics` to `0.6.2`. `0.6.1`, which mc-server 0.3.3 pins, lets a body overlap a block.
+
 ## 0.3.3
 
 ### Patch Changes
