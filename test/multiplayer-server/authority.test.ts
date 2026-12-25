@@ -1793,9 +1793,32 @@ describe('multiplayer server authoritative state', () => {
     ])
   })
 
+  it('refuses to respawn a living player, leaving their health and position alone', () => {
+    const position = { player: playerId('alice'), at: { x: 0, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 } }
+    const fixture = makeFixture({ ...initialState(), playerPositions: [position] }, undefined, 'normal', { spawnAt: { x: 6, y: 70, z: -4 } })
+    const before = fixture.server.snapshot()
+    fixture.sent.length = 0
+    expect(fixture.receive({
+      _tag: 'PlayerVitalsCommand', commandId: commandId('respawn-alive'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'respawn',
+    })).toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(messages(fixture.sent)).toEqual([
+      expect.objectContaining({ _tag: 'AuthoritativeCommandRejected', commandId: 'respawn-alive', revision: 4, reason: 'invalid-command' }),
+    ])
+    expect(fixture.server.snapshot()).toEqual(before)
+
+    fixture.sent.length = 0
+    expect(fixture.receive({ _tag: 'AuthoritativeResyncRequest', world: worldId('world-1'), lastKnownRevision: 4 }).accepted).toBe(true)
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'AuthoritativeSnapshot',
+      vitals: [{ player: 'alice', state: { health: 3, hunger: 2, experience: 7 } }],
+    }))
+  })
+
   it('applies inventory and vitals commands once and rejects stale revisions', () => {
     const spawnAt = { x: 6, y: 70, z: -4 }
-    const fixture = makeFixture(undefined, undefined, 'normal', { spawnAt })
+    const dead = { player: playerId('alice'), state: { health: 0, hunger: 2, experience: 7 } }
+    const fixture = makeFixture({ ...initialState(), vitals: [dead] }, undefined, 'normal', { spawnAt })
     fixture.sent.length = 0
     const inventoryCommand: NetworkMessage = {
       _tag: 'PlayerInventoryCommand',

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Result } from 'effect'
-import { decodeFrame, encodeFrame, type NetworkMessage, PlayerId, type PlayerName, WorldId } from '@nerima-games/mx-multiplayer'
+import { CommandId, decodeFrame, encodeFrame, type NetworkMessage, PlayerId, PlayerName, WorldId } from '@nerima-games/mx-multiplayer'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 
@@ -20,6 +20,7 @@ import {
   type MultiplayerRuntime,
 } from '../../apps/multiplayer-server/main'
 import { CRAFTING_MAX_WIRE_LENGTH } from '../../apps/multiplayer-shared/crafting-network'
+import { encodePlayerDamageCommand } from '../../apps/multiplayer-shared/player-damage-network'
 import { WITHER_MAX_WIRE_LENGTH } from '../../apps/multiplayer-shared/wither-network'
 
 const runtimes: Array<MultiplayerRuntime> = []
@@ -869,5 +870,157 @@ describe('multiplayer WebSocket runtime', () => {
       stateFile,
       installSignalHandlers: false,
     })).resolves.toEqual(Result.fail({ _tag: 'SavedServerStateFailure', fieldPath: 'state', reason: 'invalid saved server state', filePath: stateFile }))
+  })
+})
+
+const messageWithTag = <Tag extends NetworkMessage['_tag']>(
+  received: ReadonlyArray<NetworkMessage>,
+  tag: Tag,
+): Extract<NetworkMessage, { readonly _tag: Tag }> => {
+  const found = received.find((message) => message._tag === tag)
+  if (found === undefined) throw new Error(`${tag} was not received`)
+  return found as Extract<NetworkMessage, { readonly _tag: Tag }>
+}
+
+describe('joining the realm that holds the player', () => {
+  const player = PlayerId.make('traveller')
+  const joinRealm = async (socket: WebSocket): Promise<ReadonlyArray<NetworkMessage>> => {
+    const replies = messagesBeforePong(socket, 1)
+    socket.send(encode({ _tag: 'PlayerJoin', player, name: PlayerName.make('Traveller'), at: { x: 0, y: 64, z: 0 } }))
+    socket.send(encode({ _tag: 'Ping', nonce: 1 }))
+    return replies
+  }
+  const savedRealm = (worldId: string, health: number, x?: number) => JSON.stringify({
+    format: 1,
+    worldId,
+    seed: 73,
+    state: {
+      revision: 0,
+      blocks: [],
+      inventories: [{ player, state: { slots: [{ item: 'stone', count: 3 }], selectedSlot: 0 } }],
+      vitals: [{ player, state: { health, hunger: 17, experience: 0 } }],
+      playerPositions: x === undefined ? [] : [{ player, at: { x, y: 200, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 } }],
+    },
+  })
+  const startSaved = async (saves: Readonly<Record<string, string>>): Promise<MultiplayerRuntime> => {
+    const directory = await mkdtemp(join(tmpdir(), 'mc-compose-server-'))
+    const stateFile = join(directory, 'state.json')
+    const legacyPlayerClaimsFile = join(directory, 'claims.json')
+    await Promise.all([
+      writeFile(legacyPlayerClaimsFile, JSON.stringify({ format: 1, players: { [player]: sha256('traveller-secret') } }), 'utf8'),
+      ...Object.entries(saves).map(([suffix, save]) => writeFile(`${stateFile}${suffix}`, save, 'utf8')),
+    ])
+    const runtime = await startServer({
+      host: '127.0.0.1', port: 0, worldId: 'overworld', seed: 73,
+      stateFile, legacyPlayerClaimsFile, installSignalHandlers: false,
+    })
+    runtimes.push(runtime)
+    return runtime
+  }
+
+  const firstSlot = ({ inventories }: Extract<NetworkMessage, { readonly _tag: 'AuthoritativeSnapshot' }>) =>
+    inventories.find((inventory) => inventory.player === player)?.state.slots[0]
+  const nether = WorldId.make('nether')
+  const enterNether = async (runtime: MultiplayerRuntime) => {
+    const socket = await connect(runtime)
+    const { token } = await authenticate(socket, player, undefined, 'traveller-secret')
+    const overworld = messageWithTag(await joinRealm(socket), 'WorldSnapshot')
+    const spawnAt = overworld.players.find((present) => present.player === player)?.at
+    if (spawnAt === undefined) throw new Error('the player did not join the overworld')
+    const transfer = nextMessageWithTag(socket, 'RealmTransferSnapshot')
+    socket.send(encode({
+      _tag: 'NetherPortalUseCommand', commandId: CommandId.make('enter-nether'), player, world: overworld.world,
+      expectedRevision: overworld.revision, portal: { x: spawnAt.x - 1, y: spawnAt.y, z: spawnAt.z },
+    }))
+    const arrived = await transfer
+    expect(arrived.destinationWorld).toBe(nether)
+    return { socket, token, arrived }
+  }
+  const rejoin = async (runtime: MultiplayerRuntime, socket: WebSocket, token: string) => {
+    const closed = waitForClose(socket)
+    socket.close()
+    await closed
+    const reconnected = await connect(runtime)
+    await authenticate(reconnected, player, token)
+    return { reconnected, replies: await joinRealm(reconnected) }
+  }
+
+  it('keeps a player who died in the nether dead across a reconnect, until they respawn', async () => {
+    const runtime = await startSaved({ '': savedRealm('overworld', 20) })
+    const { socket, token, arrived } = await enterNether(runtime)
+    const died = nextAuthoritativeSnapshot(socket)
+    socket.send(encodePlayerDamageCommand({
+      _tag: 'PlayerDamageCommand', commandId: 'fatal-damage', player, world: nether,
+      expectedRevision: arrived.worldSnapshot.revision, amount: 20,
+    }))
+    socket.send(encode({ _tag: 'AuthoritativeResyncRequest', world: nether }))
+    expect((await died).vitals).toEqual([{ player, state: expect.objectContaining({ health: 0 }) }])
+
+    const { reconnected, replies } = await rejoin(runtime, socket, token)
+    const rejoined = messageWithTag(replies, 'AuthoritativeSnapshot')
+    expect(rejoined.vitals).toEqual([{ player, state: expect.objectContaining({ health: 0 }) }])
+    expect(rejoined.world).toBe(nether)
+    expect(messageWithTag(replies, 'WorldSnapshot').world).toBe(nether)
+    expect(messageWithTag(replies, 'PlayerMove')).toMatchObject({ player, world: nether })
+
+    const respawned = nextMessageWithTag(reconnected, 'PlayerVitalsDelta')
+    reconnected.send(encode({
+      _tag: 'PlayerVitalsCommand', commandId: CommandId.make('respawn'), player, world: nether,
+      expectedRevision: rejoined.revision, action: 'respawn',
+    }))
+    await expect(respawned).resolves.toMatchObject({ player, world: nether, state: { health: 20 } })
+  })
+
+  it('keeps the items of a player who reconnects in the nether and returns through the portal', async () => {
+    const runtime = await startSaved({ '': savedRealm('overworld', 20) })
+    const { socket, token, arrived } = await enterNether(runtime)
+    expect(firstSlot(arrived.authoritativeSnapshot)).toEqual({ item: 'stone', count: 3 })
+
+    const { reconnected, replies } = await rejoin(runtime, socket, token)
+    const rejoined = messageWithTag(replies, 'AuthoritativeSnapshot')
+    expect(firstSlot(rejoined)).toEqual({ item: 'stone', count: 3 })
+
+    const transfer = nextMessageWithTag(reconnected, 'RealmTransferSnapshot')
+    reconnected.send(encode({
+      _tag: 'NetherPortalUseCommand', commandId: CommandId.make('leave-nether'), player, world: nether,
+      expectedRevision: rejoined.revision, portal: { x: arrived.at.x + 1, y: arrived.at.y, z: arrived.at.z },
+    }))
+    const returned = await transfer
+    expect(returned.destinationWorld).toBe('overworld')
+    expect(firstSlot(returned.authoritativeSnapshot)).toEqual({ item: 'stone', count: 3 })
+  })
+
+  it.each([
+    { realm: 'nether', health: 0 },
+    { realm: 'nether', health: 7 },
+    { realm: 'end', health: 0 },
+    { realm: 'end', health: 7 },
+  ])('restores a player saved in the $realm with $health health and their items after a restart', async ({ realm, health }) => {
+    const runtime = await startSaved({ [`.${realm}`]: savedRealm(realm, health, 4) })
+    const socket = await connect(runtime)
+    await authenticate(socket, player, undefined, 'traveller-secret')
+    const replies = await joinRealm(socket)
+    const authority = messageWithTag(replies, 'AuthoritativeSnapshot')
+    expect(authority.world).toBe(realm)
+    expect(authority.vitals).toEqual([{ player, state: { health, hunger: 17, experience: 0 } }])
+    expect(firstSlot(authority)).toEqual({ item: 'stone', count: 3 })
+    expect(messageWithTag(replies, 'PlayerMove')).toMatchObject({ player, world: realm, at: { x: 4, y: 200, z: 0 } })
+  })
+
+  it('joins the overworld when an older save holds the player there and in the nether', async () => {
+    const runtime = await startSaved({ '': savedRealm('overworld', 7, 2), '.nether': savedRealm('nether', 0, 4) })
+    const socket = await connect(runtime)
+    await authenticate(socket, player, undefined, 'traveller-secret')
+    const authority = messageWithTag(await joinRealm(socket), 'AuthoritativeSnapshot')
+    expect(authority.world).toBe('overworld')
+    expect(authority.vitals).toEqual([{ player, state: { health: 7, hunger: 17, experience: 0 } }])
+  })
+
+  it.each(['nether', 'end'])('requires the registration secret to claim a player saved only in the %s', async (realm) => {
+    const runtime = await startSaved({ [`.${realm}`]: savedRealm(realm, 7, 4) })
+    const socket = await connect(runtime)
+    const closed = waitForClose(socket)
+    socket.send(JSON.stringify({ _tag: 'PlayerResume', player }))
+    await expect(closed).resolves.toBe(1008)
   })
 })

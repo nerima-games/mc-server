@@ -180,6 +180,18 @@ describe('protocol 12 brewing commands', () => {
     expect(health()).toBe(20)
   })
 
+  it('stops poison at 1 health for a living player', () => {
+    const f = fixture(stand(), {
+      vitals: [{ player: alice, state: { health: 2, hunger: 17, experience: 0 } }],
+      statusEffects: [{ player: alice, state: { effects: [{ type: 'poison', amplifier: 0, remainingSecs: 45, pulseClockSecs: 0 }] } }],
+    })
+    const healths = Array.from({ length: 100 }, () => {
+      expect(Result.isSuccess(f.server.tick(50))).toBe(true)
+      return f.saved().vitals.find(({ player }) => player === alice)?.state.health
+    })
+    expect([...new Set(healths)]).toEqual([2, 1])
+  })
+
   it.each([1, 2])('consumes named enchanted potion metadata only after the final item (%i remaining before drinking)', (count) => {
     const f = fixture(stand(), {
       inventories: [{ player: alice, state: { slots: [null, null, null, null, { item: 'potion_of_regeneration', count }, ...Array.from({ length: 31 }, () => null)], selectedSlot: 0 } }],
