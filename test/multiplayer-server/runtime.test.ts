@@ -517,7 +517,7 @@ describe('multiplayer WebSocket runtime', () => {
 
     const contender = await connect(runtime)
     const contenderClosed = waitForClose(contender)
-    contender.send(JSON.stringify({ _tag: 'PlayerResume', player: 'alice', token: firstAlice.token }))
+    contender.send(JSON.stringify({ _tag: 'PlayerResume', player: 'alice', token: 'A'.repeat(43) }))
     await expect(contenderClosed).resolves.toBe(1008)
 
     const incumbentClosed = waitForClose(incumbent)
@@ -1014,6 +1014,97 @@ describe('joining the realm that holds the player', () => {
     const authority = messageWithTag(await joinRealm(socket), 'AuthoritativeSnapshot')
     expect(authority.world).toBe('overworld')
     expect(authority.vitals).toEqual([{ player, state: { health: 7, hunger: 17, experience: 0 } }])
+  })
+
+  describe('resuming while the old connection is still open', () => {
+    const playing = async () => {
+      const runtime = await startSaved({ '': savedRealm('overworld', 20) })
+      const socket = await connect(runtime)
+      const { token } = await authenticate(socket, player, undefined, 'traveller-secret')
+      const authority = messageWithTag(await joinRealm(socket), 'AuthoritativeSnapshot')
+      return { runtime, socket, token, authority }
+    }
+    const dropOneStone = (socket: WebSocket, commandId: string, expectedRevision: number): void => {
+      socket.send(encode({
+        _tag: 'PlayerInventoryCommand', commandId: CommandId.make(commandId), player, world: WorldId.make('overworld'),
+        expectedRevision, action: { _tag: 'drop-item', source: 0, count: 1, destination: 'world' },
+      }))
+    }
+    const resume = async (runtime: MultiplayerRuntime, token?: string) => {
+      const socket = await connect(runtime)
+      const reply = new Promise<Readonly<{ accepted: boolean; code?: number; reason?: string }>>((resolve) => {
+        socket.once('message', () => resolve({ accepted: true }))
+        socket.once('close', (code, reason) => resolve({ accepted: false, code, reason: reason.toString() }))
+      })
+      socket.send(JSON.stringify({ _tag: 'PlayerResume', player, ...(token === undefined ? {} : { token }) }))
+      return { socket, reply: await reply }
+    }
+    const alreadyConnected = { accepted: false, code: 1008, reason: 'player id already connected' }
+    const resync = async (socket: WebSocket, nonce: number) => {
+      const replies = messagesBeforePong(socket, nonce)
+      socket.send(encode({ _tag: 'AuthoritativeResyncRequest', world: WorldId.make('overworld') }))
+      socket.send(encode({ _tag: 'Ping', nonce }))
+      return messageWithTag(await replies, 'AuthoritativeSnapshot')
+    }
+
+    it('replaces the old connection for the current token and keeps what the player just did', async () => {
+      const { runtime, socket, token, authority } = await playing()
+      const dropped = messagesBeforePong(socket, 2)
+      dropOneStone(socket, 'drop-before-reconnect', authority.revision)
+      socket.send(encode({ _tag: 'Ping', nonce: 2 }))
+      await dropped
+
+      const evicted = new Promise<readonly [number, string]>((resolve) => {
+        socket.once('close', (code, reason) => resolve([code, reason.toString()]))
+      })
+      const replacement = await resume(runtime, token)
+      expect(replacement.reply).toEqual({ accepted: true })
+      await expect(evicted).resolves.toEqual([1008, 'player id reconnected'])
+
+      const replies = await joinRealm(replacement.socket)
+      expect(firstSlot(messageWithTag(replies, 'AuthoritativeSnapshot'))).toEqual({ item: 'stone', count: 2 })
+      expect(messageWithTag(replies, 'WorldSnapshot').players.map((present) => present.player)).toEqual([player])
+    })
+
+    it('keeps the old connection for a missing, unknown, or superseded token', async () => {
+      const first = await playing()
+      const closed = waitForClose(first.socket)
+      first.socket.close()
+      await closed
+      const incumbent = await connect(first.runtime)
+      await authenticate(incumbent, player, first.token)
+      await joinRealm(incumbent)
+
+      for (const token of [undefined, 'A'.repeat(43), first.token]) {
+        expect((await resume(first.runtime, token)).reply).toEqual(alreadyConnected)
+      }
+      expect(firstSlot(await resync(incumbent, 3))).toEqual({ item: 'stone', count: 3 })
+    })
+
+    it('ignores what the replaced connection sends and its late close', async () => {
+      const { runtime, socket, token, authority } = await playing()
+      // A half-open connection: the server's close frame is not answered until the socket is resumed.
+      socket.pause()
+      const replacement = await resume(runtime, token)
+      expect(replacement.reply).toEqual({ accepted: true })
+      expect((await resume(runtime)).reply).toEqual(alreadyConnected)
+      await joinRealm(replacement.socket)
+
+      dropOneStone(socket, 'drop-after-eviction', authority.revision)
+      const closed = waitForClose(socket)
+      socket.resume()
+      await closed
+
+      expect((await resume(runtime)).reply).toEqual(alreadyConnected)
+      expect(firstSlot(await resync(replacement.socket, 4))).toEqual({ item: 'stone', count: 3 })
+    })
+
+    it('admits only one of two simultaneous resumes', async () => {
+      const { runtime, token } = await playing()
+      const replies = await Promise.all([resume(runtime, token), resume(runtime, token)])
+      expect(replies.map(({ reply }) => reply).sort((left, right) => Number(right.accepted) - Number(left.accepted)))
+        .toEqual([{ accepted: true }, alreadyConnected])
+    })
   })
 
   it.each(['nether', 'end'])('requires the registration secret to claim a player saved only in the %s', async (realm) => {
