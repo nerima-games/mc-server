@@ -173,6 +173,7 @@ import {
 } from '../multiplayer-shared/player-damage-network.js'
 import { decodeCraftingWireMessage, type CraftingCommand, type CraftingCommandResult } from '../multiplayer-shared/crafting-network.js'
 import { advanceBrewing, emptyBrewingState, brewingStateToWire, furnaceStateFromWire, insertBrewingItem, setBrewingBottle, brewingDrops, type BrewingState, type BrewingCommand, type BrewingCommandResult, type BrewingWireMessage, type BrewingRejectionReason, type BrewingWireConversionFailure, type FurnaceWireConversionFailure, type BrewingOperationFailure, type BrewingStandWire, statusEffectsToWire, type StatusEffectsWireFailure, validateServerStatusEffects } from './brewing-stands.js'
+import { acceptsExpectedRevision, type RevisionChange } from './command-revision.js'
 import { savedServerStateFailure, type SavedServerStateFailure } from './legacy-state.js'
 import {
   decodeAnvilWireMessage,
@@ -1057,16 +1058,36 @@ const applyFurnaceSimulationState = (target: MutableFurnaceState, state: SimFurn
   target.cookTicks = Math.round(state.cookProgressSecs * 20)
 }
 
-const furnaceSimulationStateChanged = (before: SimFurnaceState, after: SimFurnaceState): boolean =>
+const furnaceStacksChanged = (before: SimFurnaceState, after: SimFurnaceState): boolean =>
   before.input?.item !== after.input?.item
   || before.input?.count !== after.input?.count
   || before.fuel?.item !== after.fuel?.item
   || before.fuel?.count !== after.fuel?.count
   || before.output?.item !== after.output?.item
   || before.output?.count !== after.output?.count
+
+const furnaceSimulationStateChanged = (before: SimFurnaceState, after: SimFurnaceState): boolean =>
+  furnaceStacksChanged(before, after)
   || before.fuelTimeRemainingSecs !== after.fuelTimeRemainingSecs
   || before.fuelTimeTotalSecs !== after.fuelTimeTotalSecs
   || before.cookProgressSecs !== after.cookProgressSecs
+
+const sameBrewingContents = (before: BrewingState, after: BrewingState): boolean =>
+  JSON.stringify({ ...before, brewProgressSecs: 0 }) === JSON.stringify({ ...after, brewProgressSecs: 0 })
+
+/** Same effects at the same strengths, whatever time they have left. */
+const sameActiveEffects = (before: StatusEffectState, after: StatusEffectState): boolean => {
+  const strengths = ({ effects }: StatusEffectState): string => JSON.stringify(effects.map(({ type, amplifier, hiddenEffects = [] }) =>
+    [type, amplifier, hiddenEffects.map((hidden) => hidden.amplifier)]))
+  return strengths(before) === strengths(after)
+}
+
+const sameDragonApartFromTimer = (before: EnderDragonEncounterSnapshot, after: EnderDragonEncounterSnapshot): boolean =>
+  JSON.stringify({ ...before, phaseTimerSecs: 0 }) === JSON.stringify({ ...after, phaseTimerSecs: 0 })
+
+/** Activity adds exhaustion without elapsed time, so it cannot kill the player or change what they hold. */
+const isActivityCommand = (message: AuthoritativeCommand): boolean =>
+  message._tag === 'PlayerVitalsCommand' && message.action !== 'respawn' && message.action._tag === 'activity'
 
 const isAuthoritativeCommand = (message: NetworkMessage): message is AuthoritativeCommand =>
   message._tag === 'PlayerInventoryCommand' ||
@@ -1560,6 +1581,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   let witherState: WitherRuntimeState = restoreWitherRuntime(options.initialState?.wither)
   const witherCommandResults = new Map<string, Extract<WitherWireMessage, { readonly _tag: 'WitherCommandResult' }>>()
   let enderDragonRevision = options.initialState?.enderDragonRevision ?? 0
+  let enderDragonCommandFloor = enderDragonRevision
   let enderDragonState = decodeEnderDragonEncounterSnapshot(options.initialState?.enderDragon) ?? initialEnderDragonEncounter()
   const enderDragonCommandResults = new Map<string, Extract<EnderDragonWireMessage, { readonly _tag: 'EnderDragonCommandResult' }>>()
   const playerDamageResults = new Map<string, Readonly<{
@@ -2493,10 +2515,19 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const revisionAfter = (steps: number): Result.Result<number, MultiplayerServerCoreFailure> =>
     revisionAfterSteps('core', revision, steps)
 
-  /** The only writer of `revision` after construction; a failed advance leaves the revision unchanged. */
-  const advanceRevision = (): Result.Result<number, MultiplayerServerCoreFailure> => {
+  /** The last revision that changed something a command can depend on. A restart begins at the saved revision. */
+  let commandFloor = revision
+
+  /**
+   * The only writer of `revision` and `commandFloor` after construction; a failed advance leaves both unchanged.
+   * An advance raises the floor unless its caller marks it as progress.
+   */
+  const advanceRevision = (change: RevisionChange = 'state'): Result.Result<number, MultiplayerServerCoreFailure> => {
     const next = revisionAfter(1)
-    if (Result.isSuccess(next)) revision = next.success
+    if (Result.isSuccess(next)) {
+      revision = next.success
+      if (change === 'state') commandFloor = next.success
+    }
     return next
   }
 
@@ -3916,7 +3947,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (message.world !== worldId) {
       return rejectCommand(client, message, 'unauthorized-player', false, 'wrong-world')
     }
-    if (message.expectedRevision !== revision) return rejectCommand(client, message, 'stale-revision')
+    if (!acceptsExpectedRevision(message.expectedRevision, commandFloor, revision)) return rejectCommand(client, message, 'stale-revision')
     // decideCommand changes state as it accepts, so the advance it may need is checked before it runs.
     const reserved = revisionAfter(1)
     if (Result.isFailure(reserved)) return rejectCommand(client, message, 'invalid-command', false, 'invalid-command', reserved.failure)
@@ -3926,7 +3957,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const deltas = decision.deltas(reserved.success)
     const outboundMessages = decision.messages?.(reserved.success) ?? []
     // revisionAfter(1) succeeded above, and decideCommand does not advance the revision.
-    if (deltas.length > 0 || outboundMessages.length > 0 || decision.snapshotBroadcastRequired === true) Result.getOrThrow(advanceRevision())
+    if (deltas.length > 0 || outboundMessages.length > 0 || decision.snapshotBroadcastRequired === true) {
+      Result.getOrThrow(advanceRevision(isActivityCommand(message) ? 'progress' : 'state'))
+    }
     const result: AuthoritativeCommandResult = {
       _tag: 'AuthoritativeCommandAccepted',
       commandId: message.commandId,
@@ -4199,7 +4232,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       if (command.player !== client.playerId) return rejectCrafting('unauthorized-player', 'identity-spoof')
       if (command.world !== worldId) return rejectCrafting('wrong-world', 'wrong-world')
-      if (command.expectedRevision !== revision) return rejectCrafting('stale-revision')
+      if (!acceptsExpectedRevision(command.expectedRevision, commandFloor, revision)) return rejectCrafting('stale-revision')
       const inventory = inventories.get(client.playerId)
       const presence = players.get(client.playerId)
       const playerVitals = vitals.get(client.playerId)
@@ -4290,7 +4323,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       if (command.player !== playerId) return rejectAnvil('unauthorized-player', 'identity-spoof')
       if (command.world !== worldId) return rejectAnvil('wrong-world', 'wrong-world')
-      if (command.expectedRevision !== revision) return rejectAnvil('stale-revision')
+      if (!acceptsExpectedRevision(command.expectedRevision, commandFloor, revision)) return rejectAnvil('stale-revision')
       const inventory = inventories.get(playerId)
       const presence = players.get(playerId)
       const playerVitals = vitals.get(playerId)
@@ -4408,7 +4441,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       if (command.player !== playerId) return rejectEnchanting('unauthorized-player', 'identity-spoof')
       if (command.world !== worldId) return rejectEnchanting('wrong-world', 'wrong-world')
-      if (command.expectedRevision !== revision) return rejectEnchanting('stale-revision')
+      if (!acceptsExpectedRevision(command.expectedRevision, commandFloor, revision)) return rejectEnchanting('stale-revision')
       const inventory = inventories.get(playerId)
       const presence = players.get(playerId)
       const playerVitals = vitals.get(playerId)
@@ -4530,7 +4563,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       if (command.player !== client.playerId) return rejectDamage('unauthorized-player', 'identity-spoof')
       if (command.world !== worldId) return rejectDamage('wrong-world', 'wrong-world')
-      if (command.expectedRevision !== revision) return rejectDamage('stale-revision')
+      if (!acceptsExpectedRevision(command.expectedRevision, commandFloor, revision)) return rejectDamage('stale-revision')
       const playerVitals = vitals.get(client.playerId)
       const presence = players.get(client.playerId)
       if (playerVitals === undefined || presence === undefined || playerVitals.health <= 0) {
@@ -4711,7 +4744,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         sendEnderDragon(client, result)
         return { accepted: false, reason: 'invalid-command' }
       }
-      if (command.expectedRevision !== enderDragonRevision) return rejectEnderDragon('stale-revision')
+      if (!acceptsExpectedRevision(command.expectedRevision, enderDragonCommandFloor, enderDragonRevision)) return rejectEnderDragon('stale-revision')
       const actor = players.get(command.actor as PlayerId)
       const actorVitals = vitals.get(command.actor as PlayerId)
       const lastAttackMs = lastEnderDragonAttackMs.get(command.actor as PlayerId)
@@ -4773,6 +4806,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         }
       }
       enderDragonRevision = nextEnderDragonRevision.success
+      enderDragonCommandFloor = enderDragonRevision
       notifyStateChanged()
       const acceptedResult = { _tag: 'EnderDragonCommandResult', requestId: command.requestId, accepted: true, revision: enderDragonRevision } as const
       enderDragonCommandResults.set(resultKey, acceptedResult)
@@ -4841,7 +4875,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       if (command.player !== playerId) return rejectBrewing('unauthorized-player', 'identity-spoof')
       if (command.world !== worldId) return rejectBrewing('wrong-world', 'wrong-world')
-      if (command.expectedRevision !== revision) return rejectBrewing('stale-revision')
+      if (!acceptsExpectedRevision(command.expectedRevision, commandFloor, revision)) return rejectBrewing('stale-revision')
       const inventory = inventories.get(playerId)
       const presence = players.get(playerId)
       const playerVitals = vitals.get(playerId)
@@ -5695,7 +5729,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
     }
     if (elapsedSecs > 0) {
-      const furnaceSteps: Array<Readonly<{ furnace: MutableFurnaceState; state: SimFurnaceState }>> = []
+      const furnaceSteps: Array<Readonly<{ furnace: MutableFurnaceState; before: SimFurnaceState; state: SimFurnaceState }>> = []
       for (const furnace of furnaces.values()) {
         const current = furnaceSimulationState(furnace)
         if (Result.isFailure(current)) {
@@ -5706,10 +5740,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           return failStep({ _tag: 'FurnaceAdvanceFailure', failure: advanced.failure })
         }
         if (!furnaceSimulationStateChanged(current.success, advanced.success.state)) continue
-        furnaceSteps.push({ furnace, state: advanced.success.state })
+        furnaceSteps.push({ furnace, before: current.success, state: advanced.success.state })
       }
       if (furnaceSteps.length > 0) {
-        const advancedRevision = advanceRevision()
+        const advancedRevision = advanceRevision(furnaceSteps.some(({ before, state }) => furnaceStacksChanged(before, state)) ? 'state' : 'progress')
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
       }
       for (const { furnace, state } of furnaceSteps) {
@@ -5738,6 +5772,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
 
       const brewingCommits: Array<() => void> = []
+      let timersOnly = true
       for (const [key, stand] of brewingStands) {
         const advanced = advanceBrewing(stand.state, elapsedSecs)
         if (Result.isFailure(advanced)) return failStep({ _tag: 'BrewingStateFailure', failure: advanced.failure })
@@ -5745,12 +5780,14 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (JSON.stringify(next) === JSON.stringify(stand.state)) continue
         const wire = brewingStateToWire(next)
         if (Result.isFailure(wire)) return failStep({ _tag: 'BrewingStateFailure', failure: wire.failure })
+        if (!sameBrewingContents(stand.state, next)) timersOnly = false
         brewingCommits.push(() => brewingStands.set(key, { at: stand.at, state: next }))
         changedBrewingStands.push({ at: stand.at, state: next, wire: wire.success })
       }
 
       for (const { player, effects, advanced } of advancedEffects) {
         if (JSON.stringify(advanced.state) !== JSON.stringify(effects)) {
+          if (!sameActiveEffects(effects, advanced.state)) timersOnly = false
           brewingCommits.push(() => statusEffects.set(player, advanced.state))
           changedEffects.set(player, advanced.state)
         }
@@ -5779,7 +5816,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           ...visibleEffectChanges.success.map(({ player, state }) => encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: plannedRevision.success, player, state })),
         ])
         if (Result.isFailure(frames)) return failStep(frames.failure)
-        const advancedRevision = advanceRevision()
+        const advancedRevision = advanceRevision(timersOnly ? 'progress' : 'state')
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
         for (const commit of brewingCommits) commit()
         stateChanged = true
@@ -6352,7 +6389,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (Result.isFailure(blockCommit)) return failEntityStep(blockCommit.failure)
         if (movedEntities.length > 0 || damagedPlayers.size > 0 || worldChanged) {
           // revisionAfter(1) succeeded before this step changed anything, and nothing in it advances the revision.
-          Result.getOrThrow(advanceRevision())
+          const onlyMoved = damagedPlayers.size === 0 && movedEntities.every((delta) => delta._tag === 'EntityUpdateDelta')
+          Result.getOrThrow(advanceRevision(onlyMoved ? 'progress' : 'state'))
           stateChanged = true
           postPersistenceDeltas.push(...movedEntities.map((delta) => ({ ...delta, revision })))
           postPersistenceDeltas.push(...applyPlayerDeaths([...deadPlayers], revision))
@@ -6394,7 +6432,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       const changed = steps.filter((step) => hungerChanged(step.before, step.after))
       if (changed.length > 0) {
-        const advancedRevision = advanceRevision()
+        const advancedRevision = advanceRevision(steps.some(({ died }) => died) ? 'state' : 'progress')
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
       }
       for (const step of steps) commitHunger(step.player, step.playerVitals, step.after)
@@ -6627,6 +6665,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const reserved = revisionAfter(damageSteps.length)
       if (Result.isFailure(reserved)) return failStep(reserved.failure)
       if (dragonChanged) {
+        if (!sameDragonApartFromTimer(enderDragonState, advancedDragon)) enderDragonCommandFloor = nextEnderDragonRevision.success
         enderDragonState = advancedDragon
         enderDragonRevision = nextEnderDragonRevision.success
         stateChanged = true
