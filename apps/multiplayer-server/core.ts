@@ -5793,7 +5793,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         }
 
         const playerVitals = vitals.get(player)
-        if (playerVitals === undefined) continue
+        if (playerVitals === undefined || playerVitals.health <= 0) continue
         const nextHealth = Math.min(
           PLAYER_MAXIMUM_HEALTH_POINTS,
           Math.max(
