@@ -177,6 +177,7 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
           expect(calls.map(([realm, state]) => [realm, comparable(state)]), trace).toEqual(expected.map(([realm, sequence]) => [realm, comparable(snapshot(sequence))]))
         }
         const advance = (observed?: Step): void => {
+          let continuation = observed
           while (index < path.length) {
             const edge = path[index]
             if (edge === undefined) throw new Error('Missing path edge')
@@ -185,15 +186,15 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
             if (before === undefined || after === undefined) throw new Error('Missing edge state')
             const action = edge.action.split(/[ (]/)[0]
             if (action === 'Release' || action === 'WriteStart') {
-              if (observed === undefined) return
-              const expectedKind = observed.kind === 'Close' ? 'WriteStart' : observed.kind
-              const realmIndex = realms.indexOf(observed.realm)
+              if (continuation === undefined) return
+              const expectedKind = continuation.kind === 'Close' ? 'WriteStart' : continuation.kind
+              const realmIndex = realms.indexOf(continuation.realm)
               const queueHead = before.queue[0]
-              const expectedHead = realmIndex + (observed.kind === 'Release' ? 1 : observed.kind === 'WriteStart' ? 4 : 7)
-              if (action !== expectedKind || queueHead !== expectedHead) throw new Error(`Unexpected promise continuation: ${JSON.stringify({ edge, observed, queueHead, path })}`)
-              observed = undefined
+              const expectedHead = realmIndex + (continuation.kind === 'Release' ? 1 : continuation.kind === 'WriteStart' ? 4 : 7)
+              if (action !== expectedKind || queueHead !== expectedHead) throw new Error(`Unexpected promise continuation: ${JSON.stringify({ edge, continuation, queueHead, path })}`)
+              continuation = undefined
             } else {
-              if (observed !== undefined) throw new Error('Unexpected promise continuation')
+              if (continuation !== undefined) throw new Error('Unexpected promise continuation')
               if (action === 'Request') {
                 const i = edge === final && choice >= 0
                   ? choice
