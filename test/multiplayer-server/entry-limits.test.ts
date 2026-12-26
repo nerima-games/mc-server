@@ -173,6 +173,25 @@ it('closes an idle unauthenticated connection and allows another client to join'
   expect(JSON.parse(await response)).toMatchObject({ _tag: 'WorldSnapshot' })
 }, 20_000)
 
+it('closes a client that does not pong and retains one that does', async () => {
+  const runtime = await start()
+  const silent = new WebSocket(`ws://${runtime.host}:${String(runtime.port)}/ws`, { autoPong: false })
+  clients.push(silent)
+  await new Promise<void>((resolve, reject) => {
+    silent.once('open', resolve)
+    silent.once('error', reject)
+  })
+  await resume(silent, 'silent-client')
+  const responsive = await open(runtime)
+  await resume(responsive, 'responsive-client')
+  const silentClosed = closed(silent)
+  await new Promise<void>((resolve) => responsive.once('ping', () => resolve()))
+  const secondPing = new Promise<void>((resolve) => responsive.once('ping', () => resolve()))
+  expect(await silentClosed).toBe(1006)
+  await secondPing
+  expect(responsive.readyState).toBe(WebSocket.OPEN)
+}, 90_000)
+
 it('accepts a player name of 64 characters and rejects 65', async () => {
   const runtime = await start()
   const accepted = await open(runtime)
