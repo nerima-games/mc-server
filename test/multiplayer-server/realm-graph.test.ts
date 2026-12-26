@@ -105,6 +105,7 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
     const calls: Array<[Realm, number]> = []
     const expected: Array<[Realm, number]> = []
     let active = new Map<Realm, { finish: () => void; value: MultiplayerServerState }>()
+    let completed = new Map<Realm, () => void>()
     const makePersistence = (initialStates: RealmStates) => {
       const ownGeneration = generation
       return createRealmPersistence(initialStates, (realm, saved) => new Promise<void>((resolve) => {
@@ -132,14 +133,21 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
         if (realm === undefined || write === undefined) throw new Error('Missing active write')
         disk[realm] = write.value
         active.delete(realm)
-        write.finish()
+        completed.set(realm, write.finish)
       } else if (action === 'Release') {
+        const index = realms.findIndex((_, i) => before.arrived[i] !== idle && after.arrived[i] === idle)
+        const realm = realms[index]
+        const finish = realm === undefined ? undefined : completed.get(realm)
+        if (realm === undefined || finish === undefined) throw new Error('Missing completed write')
+        completed.delete(realm)
+        finish()
         await Promise.resolve()
       } else if (action === 'WriteStart') {
         await Promise.resolve()
       } else if (action === 'Crash') {
         generation += 1
         active = new Map()
+        completed = new Map()
       } else if (action === 'Restart') {
         const resolved = resolvePlayerRealms(disk).states
         expect(realms.map((realm) => value(resolved[realm]))).toEqual(after.live)
