@@ -49,7 +49,7 @@
     "prepublishOnly": "pnpm verify && pnpm package:verify"
   },
   "dependencies": {
-    "@nerima-games/mc-kernel": "0.24.0",
+    "@nerima-games/mc-kernel": "0.17.0",
     "@nerima-games/mc-physics": "0.6.2",
     "@nerima-games/mc-sim": "0.11.1",
     "@nerima-games/mc-worldgen": "0.9.1",
