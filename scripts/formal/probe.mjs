@@ -3,6 +3,7 @@ import { distinctStates } from './stats.mjs'
 import { fileURLToPath } from 'node:url'
 import { parseGraph } from './graph.mjs'
 import { spawnSync } from 'node:child_process'
+import { gzipSync } from 'node:zlib'
 
 const SUCCESS = 0
 const MAX_MILLISECONDS = 300000
@@ -44,4 +45,6 @@ writeFileSync(new URL('expected.json', outputDirectory), `${JSON.stringify({ dis
 run('Graph.cfg', ['-dump', 'dot,actionlabels', '../.reinloom/realm.dot'])
 const graphMs = Date.now() - started - mainMs
 writeFileSync(new URL('realm.graph.json', outputDirectory), parseGraph(readFileSync(new URL('realm.dot', outputDirectory), 'utf8')))
+run('GraphReturn.cfg', ['-dump', 'dot,actionlabels', '../.reinloom/realm-return.dot'])
+writeFileSync(new URL('realm-return.graph.json.gz', outputDirectory), gzipSync(parseGraph(readFileSync(new URL('realm-return.dot', outputDirectory), 'utf8'))))
 writeFileSync(new URL('timing.json', outputDirectory), `${JSON.stringify({ graphMs, mainMs }, null, JSON_SPACES)}\n`)

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { createHook } from 'node:async_hooks'
 
 import { PlayerId } from '@nerima-games/mx-multiplayer'
@@ -63,17 +64,24 @@ const requestMatches = (before: Model, after: Model, i: number): boolean => {
     same(pending, after.pending) && same(writing, after.writing) && same(busy, after.busy)
 }
 
-const packed: PackedGraph = JSON.parse(readFileSync('formal/realm.graph.json', 'utf8'))
-const graph: Graph = {
-  initial: packed.initial,
-  nodes: packed.nodes.map(([id, [live, latest, pending, writing, arrived, departed, disk, busy, queue]]) => ({
-    id, state: { live, latest, pending, writing, arrived, departed, disk, busy, queue },
-  })),
-  edges: packed.edges.map(([from, to, action]) => ({ from, to, action })),
+const readGraph = (path: string, compressed: boolean): Graph => {
+  const bytes = readFileSync(path)
+  const packed: PackedGraph = JSON.parse((compressed ? gunzipSync(bytes) : bytes).toString('utf8'))
+  return {
+    initial: packed.initial,
+    nodes: packed.nodes.map(([id, [live, latest, pending, writing, arrived, departed, disk, busy, queue]]) => ({
+      id, state: { live, latest, pending, writing, arrived, departed, disk, busy, queue },
+    })),
+    edges: packed.edges.map(([from, to, action]) => ({ from, to, action })),
+  }
 }
-const batches = Array.from({ length: Math.ceil(graph.edges.length / 100) }, (_, index) => [graph.edges.slice(index * 100, (index + 1) * 100)])
+const graphs = [readGraph('formal/realm.graph.json', false), readGraph('formal/realm-return.graph.json.gz', true)]
+const batches = graphs.flatMap((graph) => Array.from(
+  { length: Math.ceil(graph.edges.length / 100) },
+  (_, index) => [graph, graph.edges.slice(index * 100, (index + 1) * 100)] as const,
+))
 
-it.each(batches)('replays TLC graph edges in batch %# against the persistence implementation', async (batch) => {
+it.each(batches)('replays TLC graph edges in batch %# against the persistence implementation', async (graph, batch) => {
   const states = new Map(graph.nodes.map(({ id, state }) => [id, state]))
   const outgoing = new Map<string, Edge[]>()
   for (const edge of graph.edges) outgoing.set(edge.from, [...outgoing.get(edge.from) ?? [], edge])

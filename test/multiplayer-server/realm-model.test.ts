@@ -46,6 +46,7 @@ describe('realm persistence model properties', () => {
     fixture.persistence.request('overworld', state())
     fixture.persistence.request('nether', state(1))
     await fixture.finish('overworld')
+    expect(fixture.writes.map((write) => write.realm)).toEqual(['nether'])
     expect(sequence(fixture.disk.overworld)).toBe(0)
     expect(sequence(fixture.disk.nether)).toBeUndefined()
     await fixture.finish('nether')

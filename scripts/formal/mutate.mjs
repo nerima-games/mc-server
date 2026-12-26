@@ -17,6 +17,7 @@ const cases = [
   ['OneRealm', 'latest.get(player)?.realm !== realm', 'false'],
   ['LatestWins', 'sequence > known.sequence', 'sequence < known.sequence'],
   ['NoRollback', 'sequence > known.sequence', 'sequence < known.sequence'],
+  ['Return', 'for (const player of present.keys()) departed.delete(player)', 'for (const player of present.keys()) void player'],
 ]
 
 const replaceOnce = (source, from, to) => {
@@ -53,9 +54,11 @@ for (const [property, from, to] of cases) {
     create(mutantPath, mutant, generated)
     create(testPath, mutantTest, generated)
     create(graphTestPath, mutantGraphTest, generated)
-    runTest({ file: 'test/multiplayer-server/realm-mutant-generated.test.ts', name: `${property}:`, property, selection: ['-t', `${property}:`] })
+    if (property !== 'Return') {
+      runTest({ file: 'test/multiplayer-server/realm-mutant-generated.test.ts', name: `${property}:`, property, selection: ['-t', `${property}:`] })
+    }
     runTest({ file: 'test/multiplayer-server/realm-graph-mutant-generated.test.ts', name: 'replays TLC graph edges', property, selection: [] })
-    process.stdout.write(`${property}: property and graph tests detected the implementation mutation (exit 1)\n`)
+    process.stdout.write(`${property}: implementation mutation detected (exit 1)\n`)
   } finally {
     for (const path of generated.reverse()) {
       unlinkSync(path)

@@ -2,7 +2,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { distinctStates } from './stats.mjs'
 import { fileURLToPath } from 'node:url'
 import { parseGraph } from './graph.mjs'
+import { requireInvariants } from './config.mjs'
 import { spawnSync } from 'node:child_process'
+import { gunzipSync } from 'node:zlib'
 
 const SUCCESS = 0
 const INVARIANT_FAILURE = 12
@@ -12,6 +14,9 @@ const OUTPUT_LIMIT = 33554432
 const JSON_SPACES = 2
 const formal = fileURLToPath(new URL('../../formal/', import.meta.url))
 const expected = JSON.parse(readFileSync(new URL('../../formal/expected.json', import.meta.url), 'utf8'))
+for (const config of ['Realm.cfg', 'Graph.cfg', 'GraphReturn.cfg']) {
+  requireInvariants(readFileSync(new URL(`../../formal/${config}`, import.meta.url), 'utf8'))
+}
 const started = Date.now()
 
 const run = (config, seconds, extra = []) => {
@@ -48,6 +53,17 @@ if (actualGraph !== readFileSync(graphFile, 'utf8')) {
   throw new Error('Committed realm graph is stale')
 }
 process.stdout.write(`Graph.cfg: graph checked in ${Date.now() - started} ms\n`)
+
+const returnRemaining = Math.floor((MAX_SECONDS * MILLISECONDS_PER_SECOND - (Date.now() - started)) / MILLISECONDS_PER_SECOND)
+if (returnRemaining <= SUCCESS) throw new Error('Correct models exceeded 300 seconds')
+const returnGraph = run('GraphReturn.cfg', returnRemaining, ['-dump', 'dot,actionlabels', '../.reinloom/realm-return.dot'])
+if (returnGraph.status !== SUCCESS || !returnGraph.output.includes('Model checking completed. No error has been found.')) {
+  throw new Error(`GraphReturn.cfg failed (exit ${returnGraph.status}):\n${returnGraph.output}`)
+}
+const actualReturnGraph = parseGraph(readFileSync(new URL('../../.reinloom/realm-return.dot', import.meta.url), 'utf8'))
+const returnGraphFile = gunzipSync(readFileSync(new URL('../../formal/realm-return.graph.json.gz', import.meta.url))).toString('utf8')
+if (actualReturnGraph !== returnGraphFile) throw new Error('Committed return graph is stale')
+process.stdout.write(`GraphReturn.cfg: graph checked in ${Date.now() - started} ms\n`)
 
 for (const property of ['NeverLost', 'OneRealm', 'LatestWins', 'NoRollback']) {
   const result = run(`Break${property}.cfg`, MAX_SECONDS)
