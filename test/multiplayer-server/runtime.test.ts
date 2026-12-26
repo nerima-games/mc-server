@@ -261,6 +261,39 @@ describe('multiplayer WebSocket runtime', () => {
     await expect(closeCode).resolves.toBe(1008)
   })
 
+  it('does not join after rejecting a mismatched join on an authenticated socket', async () => {
+    const runtime = await startServer({
+      host: '127.0.0.1', port: 0, worldId: 'runtime-world', seed: 73, installSignalHandlers: false,
+    })
+    runtimes.push(runtime)
+
+    const observer = await connect(runtime)
+    await authenticate(observer, 'observer')
+    const snapshot = nextMessage(observer)
+    observer.send(encode({
+      _tag: 'PlayerJoin', player: 'observer' as PlayerId, name: 'Observer' as PlayerName, at: { x: 0, y: 64, z: 0 },
+    }))
+    await snapshot
+
+    const socket = await connect(runtime)
+    const closed = waitForClose(socket)
+    const observed = messagesBeforePong(observer, 42)
+    const join = { _tag: 'PlayerJoin', name: 'Runtime Player' as PlayerName, at: { x: 0, y: 64, z: 0 } } as const
+    const authentication = authenticate(socket, 'runtime-player')
+    socket.send(encode({ ...join, player: 'other-player' as PlayerId }))
+    socket.send(encode({ ...join, player: 'runtime-player' as PlayerId }))
+    await authentication
+    expect(await closed).toBe(1008)
+    observer.send(encode({ _tag: 'Ping', nonce: 42 }))
+    expect((await observed).filter((message) => message._tag === 'PlayerJoin' && message.player === 'runtime-player')).toEqual([])
+
+    const replacement = await connect(runtime)
+    await authenticate(replacement, 'runtime-player')
+    const replacementSnapshot = nextMessage(replacement)
+    replacement.send(encode({ ...join, player: 'runtime-player' as PlayerId }))
+    expect((await replacementSnapshot)._tag).toBe('WorldSnapshot')
+  })
+
   it('closes an active socket after PlayerLeave', async () => {
     const runtime = await startServer({
       host: '127.0.0.1',

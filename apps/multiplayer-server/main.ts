@@ -972,6 +972,7 @@ export const startMultiplayerServer = async (
       if (socket.readyState === WebSocket.OPEN) socket.close(1008, 'player id reconnected')
     }
     const rejectHandshake = (reason: string = 'reconnect authentication failed'): void => {
+      disconnect()
       if (socket.readyState === WebSocket.OPEN) socket.close(1008, reason)
     }
     const rejectProtocolFrame = (): void => {
@@ -1103,7 +1104,6 @@ export const startMultiplayerServer = async (
           || decoded.success._tag !== 'PlayerJoin'
           || decoded.success.player !== authenticatedPlayer
         ) {
-          releaseReservation(authenticatedPlayer)
           rejectHandshake('player join did not match authenticated identity')
           return
         }
@@ -1111,7 +1111,6 @@ export const startMultiplayerServer = async (
         const joinedCore = [overworldCore, netherCore, endCore].find((core) => core.holdsPlayer(joiningPlayer)) ?? overworldCore
         const result = joinedCore.receive(clientId, frame)
         if (!result.accepted) {
-          releaseReservation(authenticatedPlayer)
           rejectHandshake('player join rejected')
           return
         }
