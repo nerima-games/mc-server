@@ -1,5 +1,18 @@
 # @nerima-games/mc-server
 
+## 0.4.0
+
+### Minor Changes
+
+- Allow players to drink held potions without a brewing stand and synchronize the results. Upgrade clients and servers together to protocol 13; protocol 12 clients cannot connect.
+
+### Patch Changes
+
+- Align gameplay and terrain dependencies with the host. Generated terrain includes underground gravel and lava pools, updated river banks, and revised tree crowns.
+- Resolve multiplayer arrow hits against mob body dimensions.
+- Stop processing queued frames immediately when rejecting an invalid multiplayer protocol frame.
+- 不正な接続要求の扱いを足す。
+
 ## 0.3.6
 
 ### Patch Changes
