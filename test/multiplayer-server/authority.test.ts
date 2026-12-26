@@ -3911,6 +3911,36 @@ describe('multiplayer server authoritative state', () => {
     expect(walled).not.toEqual(open)
   }, 20_000)
 
+  it('lets a zombie wander when the player is outside its follow range', () => {
+    const start = { x: 40, y: 64, z: 0 }
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [{ _tag: 'living', entityId: entityId('idle-zombie'), entityType: 'zombie', at: start, health: 20, maxHealth: 20 }],
+    }, undefined, 'normal', { chunkSource: floorTerrain(63, 'stone') })
+
+    expect(fixture.server.tick(1_000)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'idle-zombie', at: expect.not.objectContaining(start) }),
+    ]))
+  })
+
+  it('applies a skeleton attack at close range', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 17, experience: 7 } }],
+      entities: [{
+        _tag: 'living', entityId: entityId('close-skeleton'), entityType: 'skeleton',
+        at: { x: 1, y: 64, z: 0 }, health: 20, maxHealth: 20,
+      }],
+    })
+    fixture.sent.length = 0
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'PlayerVitalsDelta', player: 'alice', state: expect.objectContaining({ health: 20 - SKELETON_ATTACK_DAMAGE }),
+    }))
+  })
+
   it('applies hostile mob attacks to the nearest player and preserves cooldown state', () => {
     const fixture = makeFixture({
       ...initialState(),
