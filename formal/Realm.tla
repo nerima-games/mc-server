@@ -48,11 +48,11 @@ Request(r) ==
 
 WriteStart(r) ==
   /\ running /\ Len(queue) > 0 /\ busy[r] /\ writing[r] = Idle /\ arrived[r] = Idle
-  /\ Head(queue) = r \/ Head(queue) = r + 3
-  /\ LET closing == Head(queue) = r + 3
+  /\ Head(queue) = r + 3 \/ Head(queue) = r + 6
+  /\ LET closing == Head(queue) = r + 6
      IN /\ writing' = [writing EXCEPT ![r] = pending[r]]
         /\ busy' = [busy EXCEPT ![r] = ~closing \/ pending[r] # Idle]
-        /\ queue' = IF ~closing /\ pending[r] = Idle THEN Append(Tail(queue), r + 3) ELSE Tail(queue)
+        /\ queue' = IF ~closing /\ pending[r] = Idle THEN Append(Tail(queue), r + 6) ELSE Tail(queue)
         /\ pending' = [pending EXCEPT ![r] = Idle]
   /\ UNCHANGED <<live, latest, arrived, departed, disk, moves, crashes, running, high, restarted>>
 
@@ -62,17 +62,18 @@ WriteFinish(r) ==
   /\ high' = IF writing[r] > high THEN writing[r] ELSE high
   /\ arrived' = [arrived EXCEPT ![r] = writing[r]]
   /\ writing' = [writing EXCEPT ![r] = Idle]
-  /\ UNCHANGED <<live, latest, pending, busy, queue, departed, moves, crashes, running, restarted>>
+  /\ queue' = Append(queue, r)
+  /\ UNCHANGED <<live, latest, pending, busy, departed, moves, crashes, running, restarted>>
 
 Release(r) ==
-  /\ running /\ arrived[r] # Idle /\ Len(queue) = 0
+  /\ running /\ arrived[r] # Idle /\ Len(queue) > 0 /\ Head(queue) = r
   /\ LET released == {s \in Realms : s # r /\ departed[s] >= 0 /\ arrived[r] > departed[s]}
      IN /\ departed' = [s \in Realms |-> IF s \in released THEN Empty ELSE departed[s]]
         /\ pending' = [s \in Realms |-> IF s \in released /\ busy[s] THEN latest[s] ELSE pending[s]]
         /\ writing' = [s \in Realms |-> IF s \in released /\ ~busy[s] THEN latest[s] ELSE writing[s]]
         /\ busy' = [s \in Realms |-> IF s \in released THEN TRUE ELSE busy[s]]
   /\ arrived' = [arrived EXCEPT ![r] = Idle]
-  /\ queue' = Append(queue, r)
+  /\ queue' = Append(Tail(queue), r + 3)
   /\ UNCHANGED <<live, latest, disk, moves, crashes, running, high, restarted>>
 
 Crash ==

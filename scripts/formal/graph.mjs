@@ -26,7 +26,7 @@ const parseQueue = (text) => {
     return []
   }
   return parsed.value.split(/\s*,\s*/).map((entry) => {
-    if (!/^[1-6]$/.test(entry)) {
+    if (!/^[1-9]$/.test(entry)) {
       throw new Error(`Invalid queued microtask: ${entry}`)
     }
     return Number(entry)
