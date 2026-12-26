@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { type StatusEffectApplication } from '@nerima-games/mx-gameplay'
 import { potionDrinkEffect } from '../../apps/multiplayer-server/potion-drink'
 
 describe('held potion effects', () => {
-  it.each([
+  it.each<[string, StatusEffectApplication | null]>([
     ['water_bottle', null],
     ['awkward_potion', null],
     ['potion_of_swiftness', { type: 'speed', durationSecs: 180, amplifier: 0 }],
