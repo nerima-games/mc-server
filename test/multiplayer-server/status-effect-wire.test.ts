@@ -2,7 +2,7 @@ import { applyStatusEffect, emptyStatusEffectState, type StatusEffectType } from
 import { statusEffectsToWire, validateServerStatusEffects } from '../../apps/multiplayer-server/brewing-stands'
 import { emptyBrewingState } from '@nerima-games/mc-sim'
 import {
-  BrewingCommand,
+  DrinkPotionCommand,
   CommandId,
   WorldId,
   decodeFrame,
@@ -155,14 +155,13 @@ describe('visible status-effect wire state', () => {
     }])
     sent.length = 0
 
-    const drink = Result.getOrThrow(Schema.decodeUnknownResult(BrewingCommand)({
-      _tag: 'BrewingCommand',
+    const drink = Result.getOrThrow(Schema.decodeUnknownResult(DrinkPotionCommand)({
+      _tag: 'DrinkPotionCommand',
       commandId: 'drink-regeneration',
       player,
       world: 'world-1',
       expectedRevision: 5,
-      at,
-      action: { _tag: 'drink', slot: 1 },
+      slot: 1,
     }))
     expect(server.receive('socket-a', frame(drink)).accepted).toBe(true)
     expect(persisted.at(-1)?.statusEffects).toEqual([{

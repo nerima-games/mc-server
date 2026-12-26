@@ -41,8 +41,11 @@ const fixture = (state = stand(), metadata: Partial<MultiplayerServerState> = {}
   }
   connect()
   let id = 0
-  const command = (action: BrewingAction) => {
+  const command = (action: BrewingAction | { readonly _tag: 'drink'; readonly slot: number }) => {
     id += 1
+    if (action._tag === 'drink') {
+      return send({ _tag: 'DrinkPotionCommand', commandId: CommandId.make(`brew-${String(id)}`), player: alice, world, expectedRevision: server.snapshot().revision, slot: action.slot })
+    }
     return send({ _tag: 'BrewingCommand', commandId: CommandId.make(`brew-${String(id)}`), player: alice, world, expectedRevision: server.snapshot().revision, at, action })
   }
   const saved = () => saves.at(-1) ?? initial
@@ -60,8 +63,8 @@ const fixture = (state = stand(), metadata: Partial<MultiplayerServerState> = {}
   return { server, send, command, frames, network, connect, saved, delta }
 }
 
-type ActionTag = BrewingAction['_tag']
-const actions: ReadonlyArray<BrewingAction> = [
+type ActionTag = BrewingAction['_tag'] | 'drink'
+const actions: ReadonlyArray<BrewingAction | { readonly _tag: 'drink'; readonly slot: number }> = [
   { _tag: 'open' }, { _tag: 'insert-bottle', slot: 0, bottleIndex: 0 }, { _tag: 'insert-ingredient', slot: 2 },
   { _tag: 'insert-fuel', slot: 3 }, { _tag: 'collect', bottleIndex: 0 }, { _tag: 'drink', slot: 4 },
 ]
@@ -76,17 +79,22 @@ const cases: ReadonlyArray<{ name: string; state: BrewingState; accepted: Readon
   { name: 'fuel occupied by another item', state: stand({ fuel: stack('coal') }), accepted: ['open', 'insert-bottle', 'insert-ingredient', 'drink'] },
 ]
 
-describe('protocol 12 brewing commands', () => {
+describe('protocol 13 brewing commands', () => {
   for (const entry of cases) for (const action of actions) {
     it(`${entry.name}: ${action._tag}`, () => {
       const f = fixture(entry.state)
       const before = f.saved()
       const accepted = entry.accepted.includes(action._tag)
       expect(f.command(action).accepted).toBe(accepted)
-      const response = f.network().reverse().find((message) => message._tag === 'BrewingCommandAccepted' || message._tag === 'BrewingCommandRejected')
-      expect(response?._tag).toBe(accepted ? 'BrewingCommandAccepted' : 'BrewingCommandRejected')
-      if (accepted) f.delta()
-      else expect(f.saved()).toEqual(before)
+      const response = f.network().reverse().find((message) => action._tag === 'drink'
+        ? message._tag === 'DrinkPotionCommandAccepted' || message._tag === 'DrinkPotionCommandRejected'
+        : message._tag === 'BrewingCommandAccepted' || message._tag === 'BrewingCommandRejected')
+      expect(response?._tag).toBe(action._tag === 'drink'
+        ? accepted ? 'DrinkPotionCommandAccepted' : 'DrinkPotionCommandRejected'
+        : accepted ? 'BrewingCommandAccepted' : 'BrewingCommandRejected')
+      if (accepted) {
+        if (action._tag !== 'drink') f.delta()
+      } else expect(f.saved()).toEqual(before)
     })
   }
 
@@ -155,6 +163,73 @@ describe('protocol 12 brewing commands', () => {
     expect(f.saved().brewingStands?.[0]?.state.bottles[0]).toEqual(water)
     expect(f.saved().inventories[0]?.state.slots).toContainEqual({ item: 'glass_bottle', count: 1 })
     expect(f.saved().statusEffects?.[0]?.state.effects).toContainEqual({ type: 'regeneration', amplifier: 0, remainingSecs: 45, pulseClockSecs: 0 })
+  })
+
+  it('drinks without a nearby brewing stand and broadcasts inventory and status effects', () => {
+    const f = fixture(stand(), { brewingStands: [] }, 'air')
+    f.connect('b', Schema.decodeUnknownSync(PlayerId)('bob'))
+    f.frames.length = 0
+    expect(f.command({ _tag: 'drink', slot: 4 }).accepted).toBe(true)
+    expect(f.saved().inventories[0]?.state.slots).toContainEqual({ item: 'glass_bottle', count: 1 })
+    expect(f.network().filter((message) => message._tag === 'PlayerInventoryDelta' && message.player === alice)).toHaveLength(2)
+    expect(f.network().filter((message) => message._tag === 'PlayerStatusEffectsDelta' && message.player === alice)).toHaveLength(2)
+  })
+
+  it.each([
+    ['potion_of_healing', 14],
+    ['potion_of_healing_ii', 18],
+  ] as const)('applies %s immediately and publishes the new health', (item, health) => {
+    const slots = [{ item, count: 1 }, ...Array.from({ length: 35 }, () => null)]
+    const f = fixture(stand(), { inventories: [{ player: alice, state: { slots, selectedSlot: 0 } }], vitals: [{ player: alice, state: { health: 10, hunger: 20, experience: 0 } }] }, 'air')
+    expect(f.command({ _tag: 'drink', slot: 0 }).accepted).toBe(true)
+    expect(f.saved().vitals.find(({ player }) => player === alice)?.state.health).toBe(health)
+    expect(f.network()).toContainEqual(expect.objectContaining({ _tag: 'PlayerVitalsDelta', player: alice, state: expect.objectContaining({ health }) }))
+  })
+
+  it('applies a drink command once and rejects a changed payload with the same id', () => {
+    const f = fixture(stand(), {}, 'air')
+    const command = { _tag: 'DrinkPotionCommand', commandId: CommandId.make('once'), player: alice, world, expectedRevision: f.server.snapshot().revision, slot: 4 } as const
+    expect(f.send(command).accepted).toBe(true)
+    const after = f.saved()
+    expect(f.send(command).accepted).toBe(true)
+    expect(f.saved()).toEqual(after)
+    expect(f.send({ ...command, slot: 0 }).accepted).toBe(false)
+    expect(f.saved()).toEqual(after)
+  })
+
+  it('rejects spoofed players and the wrong world without changing inventory', () => {
+    const f = fixture(stand(), {}, 'air')
+    const before = f.saved()
+    const command = { _tag: 'DrinkPotionCommand', commandId: CommandId.make('unauthorized'), player: alice, world, expectedRevision: f.server.snapshot().revision, slot: 4 } as const
+    expect(f.send({ ...command, player: PlayerId.make('bob') }).accepted).toBe(false)
+    expect(f.send({ ...command, commandId: CommandId.make('wrong-world'), world: WorldId.make('elsewhere') }).accepted).toBe(false)
+    expect(f.saved()).toEqual(before)
+  })
+
+  it('rejects a stale revision without consuming the potion', () => {
+    const f = fixture(stand(), {}, 'air')
+    const revision = f.server.snapshot().revision
+    expect(f.command({ _tag: 'drink', slot: 0 }).accepted).toBe(true)
+    const before = f.saved()
+    expect(f.send({ _tag: 'DrinkPotionCommand', commandId: CommandId.make('stale'), player: alice, world, expectedRevision: revision, slot: 4 }).accepted).toBe(false)
+    expect(f.saved()).toEqual(before)
+  })
+
+  it('does not consume a potion when the returned bottle cannot fit', () => {
+    const slots = Array.from({ length: 36 }, () => ({ item: 'stone', count: 64 }))
+    slots[0] = { item: 'potion_of_regeneration', count: 2 }
+    const f = fixture(stand(), { inventories: [{ player: alice, state: { slots, selectedSlot: 0 } }] }, 'air')
+    const before = f.saved()
+    expect(f.command({ _tag: 'drink', slot: 0 }).accepted).toBe(false)
+    expect(f.network()).toContainEqual(expect.objectContaining({ _tag: 'DrinkPotionCommandRejected', reason: 'no-room' }))
+    expect(f.saved()).toEqual(before)
+  })
+
+  it('does not revive a dead player by drinking', () => {
+    const f = fixture(stand(), { vitals: [{ player: alice, state: { health: 0, hunger: 20, experience: 0 } }] }, 'air')
+    const before = f.saved()
+    expect(f.command({ _tag: 'drink', slot: 4 }).accepted).toBe(false)
+    expect(f.saved()).toEqual(before)
   })
 
   it.each([
