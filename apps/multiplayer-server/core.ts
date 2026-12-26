@@ -40,6 +40,7 @@ import {
   bowCharge,
   bowDamage,
   arrowHitProjection,
+  entityHitboxDimensionsOf,
   castFishing,
   advanceFishing,
   canFireBow,
@@ -676,6 +677,34 @@ const supportedHostileEcosystemMobKind = (entityType: string) => {
 
 const isAuthoritativeHostileMob = (entityType: string): boolean =>
   entityType === CREEPER_KIND || entityType === ENDERMAN_KIND || supportedHostileEcosystemMobKind(entityType) !== undefined
+
+const arrowMobHitProjection = (
+  from: Position,
+  to: Position,
+  mob: Extract<AuthoritativeEntityState, { readonly _tag: 'living' }>,
+): number | undefined => {
+  const { width, height } = entityHitboxDimensionsOf(EntityKind(mob.entityType))
+  const halfWidth = width / 2
+  let entry = 0
+  let exit = 1
+  for (const [start, end, min, max] of [
+    [from.x, to.x, mob.at.x - halfWidth, mob.at.x + halfWidth],
+    [from.y, to.y, mob.at.y, mob.at.y + height],
+    [from.z, to.z, mob.at.z - halfWidth, mob.at.z + halfWidth],
+  ] as const) {
+    const direction = end - start
+    if (direction === 0) {
+      if (start < min || start > max) return undefined
+    } else {
+      const first = (min - start) / direction
+      const second = (max - start) / direction
+      entry = Math.max(entry, Math.min(first, second))
+      exit = Math.min(exit, Math.max(first, second))
+      if (entry > exit) return undefined
+    }
+  }
+  return entry
+}
 
 const mobWireState = (value: unknown): MobWireState => {
   const state = unknownRecord(value)
@@ -6312,9 +6341,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             }>> = []
             for (const candidate of entities.values()) {
               if (candidate._tag !== 'living') continue
-              // A stored entity position is finite, and adding 0.9 to it stays finite.
-              const targetPosition = Result.getOrThrow(positionFromNumbers(candidate.at.x, candidate.at.y + 0.9, candidate.at.z))
-              const projection = arrowHitProjection(fromPosition, toPosition, targetPosition)
+              const projection = arrowMobHitProjection(fromPosition, toPosition, candidate)
               if (projection !== undefined) livingHits.push({ candidate, projection })
             }
             livingHits.sort((left, right) => left.projection - right.projection)
