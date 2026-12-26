@@ -1,9 +1,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { spawnSync } from 'node:child_process'
-
 import { distinctStates } from './stats.mjs'
+import { fileURLToPath } from 'node:url'
 import { parseGraph } from './graph.mjs'
+import { spawnSync } from 'node:child_process'
 
 const SUCCESS = 0
 const INVARIANT_FAILURE = 12

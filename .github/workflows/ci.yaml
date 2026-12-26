@@ -36,6 +36,9 @@ jobs:
       - name: Probe realm persistence model
         run: nix develop .#formal --command node scripts/formal/probe.mjs
 
+      - name: Measure realm model move bound
+        run: nix develop .#formal --command node scripts/formal/scale-probe.mjs
+
       - name: Check realm persistence model
         run: nix develop .#formal --command node scripts/formal/check.mjs
 
@@ -50,6 +53,7 @@ jobs:
             .reinloom/realm.graph.json
             .reinloom/timing.json
             .reinloom/check-timing.json
+            .reinloom/scale-moves.json
           include-hidden-files: true
           if-no-files-found: warn
 
