@@ -4051,6 +4051,21 @@ describe('multiplayer server authoritative state', () => {
     }))
   })
 
+  it('does not let a zombie attack a player three blocks below it', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 17, experience: 0 } }],
+      entities: [{
+        _tag: 'living', entityId: entityId('zombie-above'), entityType: 'zombie',
+        at: { x: 0, y: 67, z: 0 }, health: 20, maxHealth: 20,
+      }],
+    }, undefined, 'normal', { chunkSource: terrainFrom(({ y }) => y === 63 || y === 66 ? 'stone' : null) })
+    fixture.sent.length = 0
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(messages(fixture.sent).some((message) => message._tag === 'PlayerVitalsDelta')).toBe(false)
+  })
+
   it('applies zombie melee damage through the authoritative entity loop', () => {
     const fixture = makeFixture({
       ...initialState(),
