@@ -2889,11 +2889,11 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             failure: { _tag: 'NoiseSeedBrandFailure', failure: seedResult.failure },
           }
         }
-        const x = BlockAxis.result(actor.at.x)
+        const x = BlockAxis.result(Math.floor(actor.at.x))
         if (Result.isFailure(x)) {
           return { accepted: false, reason: 'invalid-command', failure: { _tag: 'BlockAxisBrandFailure', axis: 'x', failure: x.failure } }
         }
-        const z = BlockAxis.result(actor.at.z)
+        const z = BlockAxis.result(Math.floor(actor.at.z))
         if (Result.isFailure(z)) {
           return { accepted: false, reason: 'invalid-command', failure: { _tag: 'BlockAxisBrandFailure', axis: 'z', failure: z.failure } }
         }
