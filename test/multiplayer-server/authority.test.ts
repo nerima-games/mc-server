@@ -3911,6 +3911,32 @@ describe('multiplayer server authoritative state', () => {
     expect(walled).not.toEqual(open)
   }, 20_000)
 
+  it('routes a zombie around a step when the ceiling prevents jumping in place', () => {
+    const start = { x: 0.5, y: 64, z: 0.5 }
+    const playerAt = { x: 4.5, y: 65, z: 0.5 }
+    const run = (lowCeiling: boolean) => {
+      const terrain = terrainFrom(({ x, y, z }) => {
+        if (y === (x >= 1 ? 64 : 63)) return 'stone'
+        if (lowCeiling && x === 0 && y === 66 && z === 0) return 'stone'
+        return null
+      })
+      const fixture = makeFixture({
+        ...initialState(), blocks: [], containers: [], furnaces: [],
+        entities: [{ _tag: 'living', entityId: entityId('step-zombie'), entityType: 'zombie', at: start, health: 20, maxHealth: 20 }],
+      }, playerAt, 'normal', { chunkSource: terrain })
+      expect(fixture.server.tick(3_000)).toEqual(Result.succeed({ refusals: [] }))
+      const entity = fixture.persisted.at(-1)?.entities?.find(({ entityId: id }) => id === 'step-zombie')
+      if (entity === undefined) throw new Error('the zombie is persisted')
+      return entity.at
+    }
+
+    const open = run(false)
+    const covered = run(true)
+    expect(open.x).toBeGreaterThan(1)
+    expect(covered.x).toBeGreaterThan(1)
+    expect(Math.abs(covered.z - start.z)).toBeGreaterThan(0.2)
+  })
+
   it('lets a zombie wander when the player is outside its follow range', () => {
     const start = { x: 40, y: 64, z: 0 }
     const fixture = makeFixture({
