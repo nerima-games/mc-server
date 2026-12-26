@@ -1,7 +1,7 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { distinctStates } from './stats.mjs'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseGraph } from './graph.mjs'
 import { spawnSync } from 'node:child_process'
 
