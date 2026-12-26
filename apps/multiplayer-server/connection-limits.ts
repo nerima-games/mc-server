@@ -9,11 +9,21 @@ interface LimitedSocket {
 
 export const MAX_CONNECTIONS = 256
 export const MAX_PENDING_CONNECTIONS = 64
-export const MAX_PLAYER_LENGTH = 64
+const MAX_PLAYER_LENGTH = 64
 export const MAX_REGISTRATIONS = 30
 const REGISTRATION_WINDOW_MS = 60_000
 const AUTHENTICATION_TIMEOUT_MS = 10_000
 const PING_INTERVAL_MS = 30_000
+
+export const exceedsPlayerLength = (value: string): boolean => {
+  const characters = value[Symbol.iterator]()
+  let count = 0
+  while (characters.next().done !== true) {
+    count += 1
+    if (count > MAX_PLAYER_LENGTH) return true
+  }
+  return false
+}
 
 export const parseUpgradePath = (target: string | undefined): string | undefined => {
   if (target === undefined) return undefined

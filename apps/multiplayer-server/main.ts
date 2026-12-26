@@ -54,7 +54,7 @@ import {
   type GeneratedBlockReadFailure,
 } from './core.js'
 import { validateServerStatusEffects } from './brewing-stands.js'
-import { createConnectionLimits, MAX_PLAYER_LENGTH, parseUpgradePath } from './connection-limits.js'
+import { createConnectionLimits, exceedsPlayerLength, parseUpgradePath } from './connection-limits.js'
 import { makeMultiplayerServerCoreParts } from './entrypoints/core-parts.js'
 import { loadLegacyPlayerClaims } from './legacy-player-claims.js'
 import { migrateLegacyBrewingState, migrateLegacyFurnaces, savedServerStateFailure, type SavedServerStateFailure } from './legacy-state.js'
@@ -1003,7 +1003,7 @@ export const startMultiplayerServer = async (
         return
       }
       const isNewPlayer = !reconnectAuth.has(player) && !legacyPlayers.has(player)
-      if (isNewPlayer && player.length > MAX_PLAYER_LENGTH) {
+      if (isNewPlayer && exceedsPlayerLength(player)) {
         rejectHandshake('player id too long')
         return
       }
@@ -1133,7 +1133,7 @@ export const startMultiplayerServer = async (
           Result.isFailure(decoded)
           || decoded.success._tag !== 'PlayerJoin'
           || decoded.success.player !== authenticatedPlayer
-          || decoded.success.name.length > MAX_PLAYER_LENGTH
+          || exceedsPlayerLength(decoded.success.name)
         ) {
           rejectHandshake('player join did not match authenticated identity')
           return

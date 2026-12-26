@@ -88,6 +88,16 @@ it('accepts a new player id of 64 characters and rejects 65', async () => {
   expect(await close).toBe(1008)
 })
 
+it('counts supplementary characters in new player ids as one code point', async () => {
+  const runtime = await start()
+  const accepted = await open(runtime)
+  expect(JSON.parse(await resume(accepted, '😀'.repeat(64)))).toMatchObject({ _tag: 'PlayerResumeAccepted' })
+  const rejected = await open(runtime)
+  const close = closed(rejected)
+  rejected.send(JSON.stringify({ _tag: 'PlayerResume', player: '😀'.repeat(65) }))
+  expect(await close).toBe(1008)
+})
+
 it('continues to accept previously registered ids longer than 64 characters', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mc-server-entry-'))
   const stateFile = join(directory, 'state.json')
@@ -174,5 +184,19 @@ it('accepts a player name of 64 characters and rejects 65', async () => {
   await resume(rejected, 'name-rejected')
   const close = closed(rejected)
   rejected.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'name-rejected', name: 'b'.repeat(65), at: { x: 0, y: 64, z: 0 } }))
+  expect(await close).toBe(1008)
+})
+
+it('counts supplementary characters in player names as one code point', async () => {
+  const runtime = await start()
+  const accepted = await open(runtime)
+  await resume(accepted, 'unicode-name-accepted')
+  const response = new Promise<string>((resolve) => accepted.once('message', (data) => resolve(data.toString())))
+  accepted.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'unicode-name-accepted', name: '😀'.repeat(64), at: { x: 0, y: 64, z: 0 } }))
+  expect(JSON.parse(await response)).toMatchObject({ _tag: 'WorldSnapshot' })
+  const rejected = await open(runtime)
+  await resume(rejected, 'unicode-name-rejected')
+  const close = closed(rejected)
+  rejected.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'unicode-name-rejected', name: '😀'.repeat(65), at: { x: 0, y: 64, z: 0 } }))
   expect(await close).toBe(1008)
 })
