@@ -81,29 +81,34 @@ const isIdentifier = (value: unknown): value is string =>
 const isFiniteInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value)
 
-const isPosition = (value: unknown): value is SurvivalPosition =>
+const isWireBlockPosition = (value: unknown): value is SurvivalPosition =>
   isRecord(value) && isFiniteInteger(value['x']) && isFiniteInteger(value['y']) && isFiniteInteger(value['z'])
+
+const isFiniteAxis = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+const isWireEntityPosition = (value: unknown): value is SurvivalPosition =>
+  isRecord(value) && isFiniteAxis(value['x']) && isFiniteAxis(value['y']) && isFiniteAxis(value['z'])
 
 const isItemStack = (value: unknown): value is SurvivalItemStack =>
   isRecord(value) && typeof value['item'] === 'string' && isFiniteInteger(value['count']) && value['count'] > 0
 
 const isDrop = (value: unknown): boolean =>
-  isRecord(value) && typeof value['item'] === 'string' && isFiniteInteger(value['count']) && value['count'] > 0 && isPosition(value['at'])
+  isRecord(value) && typeof value['item'] === 'string' && isFiniteInteger(value['count']) && value['count'] > 0 && isWireEntityPosition(value['at'])
 
 const isSleepState = (value: unknown): value is SurvivalSleepState =>
-  isRecord(value) && typeof value['dimension'] === 'string' && isPosition(value['bed'])
+  isRecord(value) && typeof value['dimension'] === 'string' && isWireBlockPosition(value['bed'])
 
 const isActorState = (value: unknown): value is SurvivalActorState =>
   isRecord(value)
   && isIdentifier(value['player'])
   && isIdentifier(value['session'])
-  && isPosition(value['position'])
+  && isWireEntityPosition(value['position'])
   && (value['gameMode'] === 'survival' || value['gameMode'] === 'creative' || value['gameMode'] === 'spectator')
   && Array.isArray(value['inventory'])
   && value['inventory'].every((stack) => stack === null || isItemStack(stack))
   && typeof value['health'] === 'number'
   && Number.isFinite(value['health'])
-  && isPosition(value['spawn'])
+  && isWireEntityPosition(value['spawn'])
   && isFiniteInteger(value['lastActionTick'])
   && (value['sleeping'] === undefined || isSleepState(value['sleeping']))
 
@@ -112,13 +117,13 @@ const isSurvivalEvent = (value: unknown): value is SurvivalEvent => {
   if (value['_tag'] === 'InventoryChanged') {
     return isIdentifier(value['actor']) && isFiniteInteger(value['slot']) && (value['stack'] === null || isItemStack(value['stack']))
   }
-  if (value['_tag'] === 'BlockChanged') return isPosition(value['at']) && (value['block'] === null || typeof value['block'] === 'string')
+  if (value['_tag'] === 'BlockChanged') return isWireBlockPosition(value['at']) && (value['block'] === null || typeof value['block'] === 'string')
   if (value['_tag'] === 'ActorDamaged') {
     return isIdentifier(value['actor']) && typeof value['source'] === 'string' && typeof value['health'] === 'number' && Number.isFinite(value['health'])
   }
   if (value['_tag'] === 'ActorDied') return isIdentifier(value['actor']) && typeof value['killer'] === 'string'
-  if (value['_tag'] === 'ItemDropped') return typeof value['item'] === 'string' && isFiniteInteger(value['count']) && value['count'] > 0 && isPosition(value['at'])
-  if (value['_tag'] === 'ActorRespawned') return isIdentifier(value['actor']) && isPosition(value['at']) && typeof value['health'] === 'number' && Number.isFinite(value['health'])
+  if (value['_tag'] === 'ItemDropped') return typeof value['item'] === 'string' && isFiniteInteger(value['count']) && value['count'] > 0 && isWireEntityPosition(value['at'])
+  if (value['_tag'] === 'ActorRespawned') return isIdentifier(value['actor']) && isWireEntityPosition(value['at']) && typeof value['health'] === 'number' && Number.isFinite(value['health'])
   if (value['_tag'] === 'ActorSleepChanged') return isIdentifier(value['actor']) && (value['sleeping'] === null || isSleepState(value['sleeping']))
   if (value['_tag'] === 'SleepProgress') {
     return isFiniteInteger(value['sleeping']) && isFiniteInteger(value['required']) && isFiniteInteger(value['connected']) && typeof value['ready'] === 'boolean'
@@ -172,7 +177,7 @@ const isSleepCommand = (value: unknown): value is SleepCommand => {
     && isIdentifier(value['requestId'])
     && isFiniteInteger(value['expectedRevision'])
     && isFiniteInteger(value['clientTick'])
-  return validBase && (value['_tag'] === 'LeaveSleep' || isPosition(value['bed']))
+  return validBase && (value['_tag'] === 'LeaveSleep' || isWireBlockPosition(value['bed']))
 }
 
 export const decodeSleepWireMessage = (frame: string): SleepWireMessage | undefined => {

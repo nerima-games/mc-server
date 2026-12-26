@@ -5087,6 +5087,30 @@ describe('multiplayer server authoritative state', () => {
       reason: 'insufficient-items',
     }))
   })
+
+  it('throws an Eye of Ender from between two block corners', () => {
+    const at = { x: -8.5, y: 64, z: 8.25 }
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{
+        player: playerId('alice'),
+        state: { slots: [{ item: 'eye_of_ender', count: 2 }], selectedSlot: 0 },
+      }],
+    }, at)
+    fixture.sent.length = 0
+
+    expect(fixture.receive({
+      _tag: 'ThrowEyeOfEnderCommand',
+      commandId: commandId('eye-from-fraction'),
+      player: playerId('alice'),
+      world: worldId('world-1'),
+      expectedRevision: 4,
+    })).toMatchObject({ accepted: true })
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'EyeOfEnderThrown',
+      origin: expect.objectContaining({ x: at.x, z: at.z }),
+    }))
+  })
 })
 
 describe('the durability of items a death drops', () => {

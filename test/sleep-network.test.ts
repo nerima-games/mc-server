@@ -133,6 +133,32 @@ describe('authoritative sleep network adapter', () => {
     expect(decodeSleepWireMessage(JSON.stringify(malformedResult))).toBeUndefined()
   })
 
+  it('decodes the fractional positions of actors, drops and respawns', () => {
+    const at = { x: -8.5, y: 64.0625, z: 8.25 }
+    const snapshotMessage = { _tag: 'SleepSnapshot', snapshot: {
+      ...snapshot({ ...actor(alice, 'a'), position: at, spawn: at, sleeping: { dimension: 'overworld', bed } }),
+      drops: [{ item: 'bread', count: 1, at }],
+    } } as const
+    expect(decodeSleepWireMessage(JSON.stringify(snapshotMessage))).toEqual(snapshotMessage)
+
+    const eventMessage = { _tag: 'SleepEvents', revision: 1, events: [
+      { _tag: 'ItemDropped', item: 'bread', count: 1, at },
+      { _tag: 'ActorRespawned', actor: 'alice', at, health: 20 },
+    ] } as const
+    expect(decodeSleepWireMessage(JSON.stringify(eventMessage))).toEqual(eventMessage)
+  })
+
+  it.each([
+    ['an actor position that is not a number', { _tag: 'SleepSnapshot', snapshot: snapshot({ ...actor(alice, 'a'), position: { x: '8.5', y: 64, z: 0 } as never }) }],
+    ['an actor position that is not finite', { _tag: 'SleepSnapshot', snapshot: snapshot({ ...actor(alice, 'a'), position: { x: Number.POSITIVE_INFINITY, y: 64, z: 0 } }) }],
+    ['a spawn without an axis', { _tag: 'SleepSnapshot', snapshot: snapshot({ ...actor(alice, 'a'), spawn: { x: 8.5, y: 64 } as never }) }],
+    ['a sleeper in a fractional bed', { _tag: 'SleepSnapshot', snapshot: snapshot({ ...actor(alice, 'a'), sleeping: { dimension: 'overworld', bed: { ...bed, x: 0.5 } } }) }],
+    ['a sleep change in a fractional bed', { _tag: 'SleepEvents', revision: 1, events: [{ _tag: 'ActorSleepChanged', actor: 'alice', sleeping: { dimension: 'overworld', bed: { ...bed, x: 0.5 } } }] }],
+    ['a change to a fractional block', { _tag: 'SleepEvents', revision: 1, events: [{ _tag: 'BlockChanged', at: { ...bed, z: 1.5 }, block: null }] }],
+  ])('rejects %s', (_case, message) => {
+    expect(decodeSleepWireMessage(JSON.stringify(message))).toBeUndefined()
+  })
+
   it.each([
     ['an inventory stack with no items', { _tag: 'SleepSnapshot', snapshot: { ...snapshot({ ...actor(alice, 'a'), inventory: [{ item: 'bread', count: 0 }] }) } }],
     ['a drop with no items', { _tag: 'SleepSnapshot', snapshot: { ...snapshot(actor(alice, 'a')), drops: [{ item: 'bread', count: 0, at: bed }] } }],
