@@ -37,6 +37,20 @@ const open = (runtime: MultiplayerRuntime): Promise<WebSocket> => new Promise((r
   socket.once('error', reject)
 })
 
+const closeWithinTimeout = async (runtime: MultiplayerRuntime): Promise<void> => {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      runtime.close(),
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('server close did not complete')), 3_000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
 it.each([
   { name: 'invalid upgrade target', target: 'http://[', status: 400, full: false },
   { name: 'pending connection limit', target: '/ws', status: 503, full: true },
@@ -46,7 +60,14 @@ it.each([
   const halfOpen = connect({ host: runtime.host, port: runtime.port, allowHalfOpen: true })
   halfOpen.on('error', () => undefined)
   try {
-    if (full) clients.push(...await Promise.all(Array.from({ length: 64 }, () => open(runtime))))
+    if (full) {
+      const attempts = await Promise.allSettled(Array.from({ length: 64 }, () => open(runtime)))
+      for (const attempt of attempts) {
+        if (attempt.status === 'fulfilled') clients.push(attempt.value)
+      }
+      const failed = attempts.find((attempt) => attempt.status === 'rejected')
+      if (failed?.status === 'rejected') throw failed.reason
+    }
     for (let batch = 0; batch < 20; batch += 1) {
       await Promise.all(Array.from({ length: 5 }, () => reset(runtime, target)))
     }
@@ -66,20 +87,10 @@ it.each([
     }))
     await Promise.all(closed)
     expect(clients.filter((socket) => socket.readyState === WebSocket.OPEN)).toHaveLength(0)
-    let timeout: ReturnType<typeof setTimeout> | undefined
-    try {
-      await Promise.race([
-        runtime.close(),
-        new Promise<never>((_resolve, reject) => {
-          timeout = setTimeout(() => reject(new Error('server close did not complete')), 3_000)
-        }),
-      ])
-    } finally {
-      clearTimeout(timeout)
-    }
+    await closeWithinTimeout(runtime)
   } finally {
     halfOpen.destroy()
     for (const client of clients) client.terminate()
-    await runtime.close()
+    await closeWithinTimeout(runtime)
   }
 }, 30_000)

@@ -935,8 +935,7 @@ export const startMultiplayerServer = async (
     socket.on('error', () => socket.destroy())
     const path = parseUpgradePath(request.url)
     if (path === undefined) {
-      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-      socket.destroy()
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () => socket.destroy())
       return
     }
     if (!isAllowedWebSocketOrigin(request.headers.origin, transportSecurity)) {
@@ -949,8 +948,7 @@ export const startMultiplayerServer = async (
       return
     }
     if (!connectionLimits.canUpgrade()) {
-      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
-      socket.destroy()
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n', () => socket.destroy())
       return
     }
     sockets.handleUpgrade(request, socket, head, (webSocket) => sockets.emit('connection', webSocket, request))
