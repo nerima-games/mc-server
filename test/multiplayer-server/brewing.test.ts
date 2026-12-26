@@ -79,7 +79,7 @@ const cases: ReadonlyArray<{ name: string; state: BrewingState; accepted: Readon
   { name: 'fuel occupied by another item', state: stand({ fuel: stack('coal') }), accepted: ['open', 'insert-bottle', 'insert-ingredient', 'drink'] },
 ]
 
-describe('protocol 12 brewing commands', () => {
+describe('protocol 13 brewing commands', () => {
   for (const entry of cases) for (const action of actions) {
     it(`${entry.name}: ${action._tag}`, () => {
       const f = fixture(entry.state)
