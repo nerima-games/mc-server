@@ -1,6 +1,6 @@
 {
   "name": "@nerima-games/mc-server",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Node host for the Minecraft multiplayer server.",
   "type": "module",
   "engines": {
