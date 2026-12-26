@@ -73,6 +73,7 @@ import {
   PLAYER_MAXIMUM_HEALTH_POINTS,
   tickStatusEffects,
   statusEffectModifiers,
+  ValidatedStatusEffectStateSchema,
   blockLoot,
   isBucketItem,
   isWithinLightningStrikeRadius,
@@ -3487,7 +3488,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           enchantments: enchantments.get(message.player)?.items.get(message.heldSlot)?.enchantments ?? [],
           mobKind: entity.entityType,
           ticksSinceLastAttack: ticksSinceMeleeAttack(lastMobAttackTicks.get(message.player), attackTick),
-          damageBonus: statusEffectModifiers(statusEffects.get(message.player) ?? emptyStatusEffectState()).attackDamageBonus,
+          damageBonus: statusEffectModifiers(Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(statusEffects.get(message.player) ?? emptyStatusEffectState()))).attackDamageBonus,
         })
         for (const [player, tick] of lastMobAttackTicks) {
           if (attackTick - tick >= RECHARGED_TICKS) lastMobAttackTicks.delete(player)
@@ -5817,7 +5818,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const plannedTick = SimulationTick(simulationTick - elapsedTicks + gameTick + 1)
       // The roster's target only stands in for a mob without a movement goal, and stepEcosystemMob has just set each
       // mob's goal from its own nearest player, or from wandering when there is none, so no roster target is needed.
-      const planned = Result.getOrThrow(planMobMovementRoster(roster, undefined, movementWorld, plannedTick, dimension))
+      const planned = Result.getOrThrow(planMobMovementRoster(roster, undefined, movementWorld, plannedTick, dimension, {
+        target: undefined, looking: new Set(), visible: new Set(),
+      }))
       const [fault] = planned.faults
       if (fault !== undefined) return Result.fail({ _tag: 'MobMovementFailure', fault })
       const plannedById = new Map(planned.roster.entities.map((entity) => [String(entity.id), entity]))

@@ -3648,7 +3648,9 @@ describe('multiplayer server authoritative state', () => {
             id: KernelEntityId(mob.id), kind: EntityKind(mob.kind), feetPosition: mob.feet, healthPoints: EntityHealthPoints(10),
             behaviour: mob.ecosystem, dimension: 'overworld',
           })),
-        }, undefined, world, SimulationTick(simulationTick), 'overworld'))
+        }, undefined, world, SimulationTick(simulationTick), 'overworld', {
+          target: undefined, looking: new Set(), visible: new Set(),
+        }))
         expect(planned.faults).toEqual([])
         current = stepped.map((mob, index) => {
           const entity = planned.roster.entities[index]
