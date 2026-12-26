@@ -1492,14 +1492,14 @@ describe('authoritative multiplayer server core', () => {
 
 describe('player-versus-player attacks', () => {
   const equipment = { head: null, chest: null, legs: null, feet: null, offhand: null }
-  const armedFixture = () => {
+  const armedFixture = (chest: 'iron_chestplate' | 'leather_chestplate' | 'gold_chestplate' = 'iron_chestplate') => {
     const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
       metadata: {
         inventories: [
           { player: playerId('alice'), state: { slots: [{ item: 'diamond_sword', count: 1 }], selectedSlot: 0 } },
           {
             player: playerId('bob'),
-            state: { slots: [], selectedSlot: 0, equipment: { ...equipment, chest: { item: 'iron_chestplate', count: 1 } } },
+            state: { slots: [], selectedSlot: 0, equipment: { ...equipment, chest: { item: chest, count: 1 } } },
           },
         ],
       },
@@ -1536,6 +1536,16 @@ describe('player-versus-player attacks', () => {
 
     expect(fixture.healthOf(fixture.alice, 'bob')).toBeCloseTo(20 - 7 * 0.9)
     expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(20 - 7 * 0.9)
+  })
+
+  it.each([
+    ['leather_chestplate', 20 - 7 * 0.976],
+    ['gold_chestplate', 20 - 7 * 0.94],
+  ] as const)('applies %s protection against a player attack', (chest, expectedHealth) => {
+    const fixture = armedFixture(chest)
+
+    expect(fixture.attack('bob')).toEqual(expect.objectContaining({ accepted: true }))
+    expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(expectedHealth)
   })
 
   it('counts the weapon sharpness and the target protection', () => {
