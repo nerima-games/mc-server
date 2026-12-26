@@ -51,7 +51,9 @@ export const parseGraph = (dot) => {
         if (initial !== undefined) throw new Error('Multiple initial nodes')
         initial = node[1]
       }
+      continue
     }
+    if (/^\s*-?\d+\s*->/.test(line) || /^\s*-?\d+\s*\[label=/.test(line)) throw new Error(`Invalid graph line: ${line}`)
   }
   if (initial === undefined || nodes.size === 0 || edges.length === 0) throw new Error('Incomplete TLC graph')
   for (const edge of edges) {

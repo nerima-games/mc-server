@@ -33,6 +33,21 @@ jobs:
         with:
           public-api-baseline: .github/conformance/public-api-baseline.json
 
+      - name: Probe realm persistence model
+        run: nix develop .#formal --command node scripts/formal/probe.mjs
+
+      - name: Upload realm model probe
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: realm-model-probe
+          path: |
+            .reinloom/expected.json
+            .reinloom/realm.dot
+            .reinloom/realm.graph.json
+          include-hidden-files: true
+          if-no-files-found: warn
+
       - name: Check realm persistence model
         run: nix develop .#formal --command node scripts/formal/check.mjs
 
