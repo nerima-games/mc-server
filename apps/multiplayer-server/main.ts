@@ -440,6 +440,9 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
       })
   if (playerSequences?.length !== playerSequencesValue?.length) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
 
+  const thrownItems = Schema.decodeUnknownResult(Schema.UndefinedOr(Schema.Array(EntityIdSchema)))(state['thrownItems'])
+  if (Result.isFailure(thrownItems)) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
+
   const eyeOfEnderRecoveriesValue = state['eyeOfEnderRecoveries']
   if (eyeOfEnderRecoveriesValue !== undefined && !Array.isArray(eyeOfEnderRecoveriesValue)) return Result.fail(savedServerStateFailure('state', 'invalid saved server state'))
   const eyeOfEnderRecoveries = eyeOfEnderRecoveriesValue === undefined
@@ -627,6 +630,7 @@ const decodeServerState = (value: unknown, worldId: string, format: 1 | 2 | 3): 
     furnaces: snapshot.furnaces,
     villagerTrades: snapshot.villagerTrades,
     entities: snapshot.entities ?? [],
+    ...(thrownItems.success === undefined ? {} : { thrownItems: thrownItems.success }),
     eyeOfEnderRecoveries,
     playerPositions,
     ...(playerSequences === undefined ? {} : { playerSequences }),

@@ -2945,6 +2945,7 @@ describe('multiplayer server authoritative state', () => {
     }).accepted).toBe(true)
     const drop = messages(fixture.sent).find((message) => message._tag === 'EntitySpawnDelta')
     if (drop?._tag !== 'EntitySpawnDelta') throw new Error('missing metadata item drop')
+    for (let tick = 0; tick < 40; tick += 1) fixture.server.tick(50)
 
     fixture.sent.length = 0
     expect(fixture.receive({
@@ -4126,7 +4127,7 @@ describe('multiplayer server authoritative state', () => {
       _tag: 'EntityUpdateDelta',
       entity: expect.objectContaining({
         entityId: 'enderman-2',
-        health: 16,
+        health: 19,
         mobState: expect.objectContaining({ provoked: true }),
       }),
     }))
@@ -4151,15 +4152,19 @@ describe('multiplayer server authoritative state', () => {
   })
 
   it('synchronizes entities and restores their canonical state on reconnect', () => {
-    const fixture = makeFixture({ ...initialState(), entities: [
-      { _tag: 'living', entityId: entityId('zombie-1'), entityType: 'zombie', at: { x: 1, y: 64, z: 0 }, health: 8, maxHealth: 20 },
+    const inventories = [{
+      player: playerId('alice'),
+      state: { slots: [{ item: 'diamond_sword' as const, count: 1, durability: { current: 1_561, max: 1_561 } }, null], selectedSlot: 0 },
+    }]
+    const fixture = makeFixture({ ...initialState(), inventories, entities: [
+      { _tag: 'living', entityId: entityId('zombie-1'), entityType: 'zombie', at: { x: 1, y: 64, z: 0 }, health: 7, maxHealth: 20 },
       { _tag: 'vehicle', entityId: entityId('boat-1'), vehicleType: 'boat', at: { x: 1, y: 64, z: 1 }, occupant: null },
     ] })
     const observer: Array<WireText> = []
     expect(fixture.server.connect('socket-b', (wire) => observer.push(wire))).toBe(true)
     expect(fixture.server.receive('socket-b', frame({ _tag: 'PlayerJoin', player: playerId('bob'), name: playerName('Bob'), at: { x: 0, y: 64, z: 0 } })).accepted).toBe(true)
     const send = (message: NetworkMessage): void => { expect(fixture.receive(message).accepted).toBe(true) }
-    send({ _tag: 'EntityAttackCommand', commandId: commandId('attack-1'), player: playerId('alice'), world: worldId('world-1'), expectedRevision: 4, entityId: entityId('zombie-1'), heldSlot: 0 })
+    expect(fixture.server.receive('socket-b', frame({ _tag: 'EntityAttackCommand', commandId: commandId('attack-1'), player: playerId('bob'), world: worldId('world-1'), expectedRevision: 4, entityId: entityId('zombie-1'), heldSlot: 0 })).accepted).toBe(true)
     send({ _tag: 'EntityAttackCommand', commandId: commandId('attack-2'), player: playerId('alice'), world: worldId('world-1'), expectedRevision: 5, entityId: entityId('zombie-1'), heldSlot: 0 })
     const drop = messages(observer).find((message) => message._tag === 'EntitySpawnDelta')
     expect(drop).toMatchObject({ _tag: 'EntitySpawnDelta', entity: { _tag: 'item-drop', stack: { item: 'rotten_flesh', count: 1 } } })
@@ -4172,7 +4177,7 @@ describe('multiplayer server authoritative state', () => {
     send({ _tag: 'VehicleCommand', commandId: commandId('move-1'), player: playerId('alice'), world: worldId('world-1'), expectedRevision: 8, entityId: entityId('boat-1'), action: { _tag: 'move', direction: 'backward' } })
     send({ _tag: 'VehicleCommand', commandId: commandId('dismount-1'), player: playerId('alice'), world: worldId('world-1'), expectedRevision: 9, entityId: entityId('boat-1'), action: 'dismount' })
     expect(messages(observer)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ _tag: 'EntityUpdateDelta', entity: expect.objectContaining({ entityId: 'zombie-1', health: 4 }) }),
+      expect.objectContaining({ _tag: 'EntityUpdateDelta', entity: expect.objectContaining({ entityId: 'zombie-1', health: 6 }) }),
       expect.objectContaining({ _tag: 'EntityDespawnDelta', entityId: 'zombie-1' }),
       expect.objectContaining({ _tag: 'EntityDespawnDelta', entityId: drop.entity.entityId }),
       expect.objectContaining({ _tag: 'EntityUpdateDelta', entity: expect.objectContaining({ entityId: 'boat-1', at: { x: 1, y: 64, z: 2 }, occupant: null }) }),
@@ -4186,7 +4191,7 @@ describe('multiplayer server authoritative state', () => {
 
   it('does not turn an unknown living entity type into an invalid inventory item', () => {
     const fixture = makeFixture({ ...initialState(), entities: [
-      { _tag: 'living', entityId: entityId('unknown-1'), entityType: 'custom-mob', at: { x: 1, y: 64, z: 0 }, health: 4, maxHealth: 4 },
+      { _tag: 'living', entityId: entityId('unknown-1'), entityType: 'custom-mob', at: { x: 1, y: 64, z: 0 }, health: 1, maxHealth: 4 },
     ] })
     fixture.sent.length = 0
 
