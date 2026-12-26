@@ -216,6 +216,19 @@ describe('multiplayer state file round trip', () => {
     expect(loaded).toEqual(Result.succeed(written))
   })
 
+  it('reads back which item drops were just thrown', async () => {
+    const stateFile = join(await mkdtemp(join(tmpdir(), 'mc-compose-thrown-')), 'state.json')
+    const written: MultiplayerServerState = {
+      ...fullyPopulatedState(),
+      entities: [{ _tag: 'item-drop', entityId: EntityId.make('thrown-1'), at: { x: 0, y: 64, z: 0 }, stack: { item: 'stone', count: 1 }, ageTicks: 3 }],
+      thrownItems: [EntityId.make('thrown-1')],
+    }
+
+    await persistState(stateFile, worldId, seed, written)
+
+    expect(await loadServerState(stateFile, worldId, seed)).toEqual(Result.succeed(written))
+  })
+
 
   it('preserves hidden status effect chains through saving and reloading', async () => {
     const path = join(await mkdtemp(join(tmpdir(), 'server-hidden-effects-')), 'state.json')

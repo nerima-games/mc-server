@@ -867,6 +867,7 @@ describe('multiplayer WebSocket runtime', () => {
     { name: 'brewing stand state', state: { brewingStands: [{ at: { x: 0, y: 0, z: 0 }, state: {} }] },
       fieldPath: 'brewingStands', reason: format === 3 ? 'invalid-wire' : 'invalid legacy brewing state' },
     { name: 'status effect state', state: { statusEffects: [{ player: 'alice', state: {} }] }, fieldPath: 'statusEffects', reason: 'invalid status effect state' },
+    { name: 'thrown item id', state: { thrownItems: [7] }, fieldPath: 'state', reason: 'invalid saved server state' },
     { name: 'anvil name slot', state: { anvilNames: [{ player: 'alice', names: [{ slot: -1, name: 'x' }] }] }, fieldPath: 'state', reason: 'invalid saved server state' },
     { name: 'enchanted item', state: { enchantments: [{ player: 'alice', seed: 1, items: [{ slot: 0, item: {} }] }] }, fieldPath: 'state', reason: 'invalid saved server state' },
   ].map((entry) => ({ ...entry, format }))))('refuses format $format persisted authority state with invalid $name', async ({ format, state: invalidState, fieldPath, reason }) => {

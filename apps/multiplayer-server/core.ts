@@ -72,6 +72,7 @@ import {
   REGENERATION_HEAL_POINTS,
   PLAYER_MAXIMUM_HEALTH_POINTS,
   tickStatusEffects,
+  statusEffectModifiers,
   blockLoot,
   isBucketItem,
   isWithinLightningStrikeRadius,
@@ -494,6 +495,8 @@ export interface MultiplayerServerState {
   readonly furnaces: AuthoritativeSnapshot['furnaces']
   readonly villagerTrades: AuthoritativeSnapshot['villagerTrades']
   readonly entities?: ReadonlyArray<AuthoritativeEntityState>
+  /** The item drops a player threw too recently for anyone to pick up. */
+  readonly thrownItems?: ReadonlyArray<AuthoritativeEntityState['entityId']>
   readonly eyeOfEnderRecoveries?: ReadonlyArray<EyeOfEnderRecoveryState>
   readonly playerPositions?: ReadonlyArray<Readonly<{
     player: PlayerId
@@ -1615,7 +1618,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const lastPlayerHurtMs = new Map<PlayerId, number>()
   const lastMobAttackTicks = new Map<PlayerId, number>()
   const mobDamageImmunity = new Map<AuthoritativeEntityState['entityId'], DamageImmunityState>()
-  const thrownItems = new Set<AuthoritativeEntityState['entityId']>()
+  const thrownItems = new Set((options.initialState?.thrownItems ?? []).filter((id) => entities.has(id)))
   let witherRevision = options.initialState?.witherRevision ?? 0
   let witherState: WitherRuntimeState = restoreWitherRuntime(options.initialState?.wither)
   const witherCommandResults = new Map<string, Extract<WitherWireMessage, { readonly _tag: 'WitherCommandResult' }>>()
@@ -2227,6 +2230,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     furnaces: [...furnaces.values()].map(furnaceSnapshot),
     villagerTrades,
     entities: [...entities.values()],
+    ...(thrownItems.size === 0 ? {} : { thrownItems: [...thrownItems] }),
     eyeOfEnderRecoveries: [...eyeOfEnderRecoveries.values()].map((recovery) => ({
       entityId: recovery.entityId,
       at: { ...recovery.at },
@@ -3446,14 +3450,13 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           return { accepted: false, reason: 'out-of-range' }
         }
         const attackTick = Result.getOrThrow(SimulationTick.result(simulationTick))
-        const held = inventory.slots[inventory.selectedSlot]?.item
+        const held = inventory.slots[message.heldSlot]?.item
         const amount = mobMeleeDamage({
           held: held !== undefined && isItemType(held) ? held : null,
-          enchantments: enchantments.get(message.player)?.items.get(inventory.selectedSlot)?.enchantments ?? [],
+          enchantments: enchantments.get(message.player)?.items.get(message.heldSlot)?.enchantments ?? [],
           mobKind: entity.entityType,
           ticksSinceLastAttack: ticksSinceMeleeAttack(lastMobAttackTicks.get(message.player), attackTick),
-          // Status-effect state is load-validated or an mx-gameplay result, and a zero delta is a valid duration.
-          damageBonus: Result.getOrThrow(tickStatusEffects(statusEffects.get(message.player) ?? emptyStatusEffectState(), DeltaTimeSecs(0))).attackDamageBonus,
+          damageBonus: statusEffectModifiers(statusEffects.get(message.player) ?? emptyStatusEffectState()).attackDamageBonus,
         })
         for (const [player, tick] of lastMobAttackTicks) {
           if (attackTick - tick >= RECHARGED_TICKS) lastMobAttackTicks.delete(player)
@@ -3469,7 +3472,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         }))
         if (blow.appliedAmount <= 0) return { accepted: false, reason: 'invalid-command' }
         mobDamageImmunity.set(entity.entityId, blow.state)
-        const toolWorn = wearMeleeTool(message.player, inventory, inventory.selectedSlot, `${String(options.seed)}:${String(message.player)}:${String(message.commandId)}:wear:weapon`)
+        const toolWorn = wearMeleeTool(message.player, inventory, message.heldSlot, `${String(options.seed)}:${String(message.player)}:${String(message.commandId)}:wear:weapon`)
         const wornDeltas = (nextRevision: number): ReadonlyArray<AuthoritativeDelta> => toolWorn
           ? [{ _tag: 'PlayerInventoryDelta', world: worldId, revision: nextRevision, player: message.player, state: inventorySnapshot(inventory) }]
           : []
@@ -3597,9 +3600,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           return { accepted: false, reason: 'out-of-range' }
         }
 
-        if (thrownItems.has(entity.entityId) && (entity.ageTicks ?? 0) < THROWN_ITEM_PICKUP_DELAY_TICKS) {
-          return { accepted: false, reason: 'invalid-command' }
-        }
+        if (thrownItems.has(entity.entityId)) return { accepted: false, reason: 'invalid-command' }
 
         const dropMetadata = droppedItemMetadata.get(entity.entityId)
         if (dropMetadata !== undefined) {
@@ -3619,7 +3620,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           setInventorySlotMetadata(message.player, slot, dropMetadata)
           entities.delete(entity.entityId)
           droppedItemMetadata.delete(entity.entityId)
-          thrownItems.delete(entity.entityId)
           return { accepted: true, deltas: (nextRevision) => [
             { _tag: 'EntityDespawnDelta', world: worldId, revision: nextRevision, entityId: entity.entityId },
             { _tag: 'PlayerInventoryDelta', world: worldId, revision: nextRevision, player: message.player, state: inventorySnapshot(inventory) },
@@ -3654,7 +3654,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (remaining === 0) {
           entities.delete(entity.entityId)
           droppedItemMetadata.delete(entity.entityId)
-          thrownItems.delete(entity.entityId)
         } else if (entityDelta._tag === 'EntityUpdateDelta') {
           // The update keeps the stored entity position, which writePositions or load validation admitted.
           Result.getOrThrow(writePositions([{ _tag: 'entity', entity: entityDelta.entity }]))
@@ -6140,7 +6139,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (ageTicks === entity.ageTicks) continue
         const updated = { ...entity, ageTicks }
         // The update keeps the stored entity position, which writePositions or load validation admitted.
-        agingCommits.push(() => Result.getOrThrow(writePositions([{ _tag: 'entity', entity: updated }])))
+        agingCommits.push(() => {
+          Result.getOrThrow(writePositions([{ _tag: 'entity', entity: updated }]))
+          if (ageTicks >= THROWN_ITEM_PICKUP_DELAY_TICKS) thrownItems.delete(entity.entityId)
+        })
         agedEntities.push({ _tag: 'EntityUpdateDelta', world: worldId, revision: 0, entity: updated })
       }
       // Age updates are replicated visual state; only a despawn invalidates commands.

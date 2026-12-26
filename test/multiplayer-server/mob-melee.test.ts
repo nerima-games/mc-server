@@ -20,9 +20,9 @@ const MOB_HEALTH = 100
 
 type Held = Readonly<{ item: ItemType; durability?: Readonly<{ current: number; max: number }>; enchantments?: EnchantedItem['enchantments'] }>
 
-const fixture = (options: Readonly<{ held?: Held; selectedSlot?: number; kind?: string }> = {}) => {
+const fixture = (options: Readonly<{ held?: Held; selectedSlot?: number; kind?: string; restored?: MultiplayerServerState }> = {}) => {
   const { held, selectedSlot = 1, kind = 'cow' } = options
-  const initialState: MultiplayerServerState = {
+  const initialState: MultiplayerServerState = options.restored ?? {
     revision: 0, blocks: [], timeWeather: { timeOfDay: 6_000, weather: 'clear' }, containers: [], furnaces: [], villagerTrades: [], vitals: [],
     inventories: [{
       player: alice,
@@ -85,6 +85,8 @@ const fixture = (options: Readonly<{ held?: Held; selectedSlot?: number; kind?: 
       const mob = saves.at(-1)?.entities?.find(({ entityId }) => entityId === target)
       return mob?._tag === 'living' ? MOB_HEALTH - mob.health : MOB_HEALTH
     },
+    saved: () => saves.at(-1),
+    inventory: (player: PlayerId) => saves.at(-1)?.inventories.find((entry) => entry.player === player)?.state,
     slots: (player: PlayerId) => saves.at(-1)?.inventories.find((entry) => entry.player === player)?.state.slots,
     network: () => frames.flatMap((frame) => {
       const decoded = decodeFrame(frame, replicatedOwners)
@@ -113,13 +115,25 @@ describe('melee damage to a mob', () => {
     expect(f.damage()).toBe(damage)
   })
 
-  it('reads the slot the server has selected, not the one the client names', () => {
+  it('strikes with the item in the named slot while the change of selection is still on its way', () => {
     const f = fixture({ held: diamondSword, selectedSlot: 0 })
 
     expect(f.attack(1).accepted).toBe(true)
 
+    expect(f.damage()).toBe(7)
+    expect(f.inventory(alice)).toMatchObject({
+      selectedSlot: 0,
+      slots: [{ item: 'stone', count: 5 }, { item: 'diamond_sword', durability: { current: 999 } }, null],
+    })
+  })
+
+  it('strikes with bare hands when the server holds nothing in the named slot', () => {
+    const f = fixture({ held: diamondSword })
+
+    expect(f.attack(2).accepted).toBe(true)
+
     expect(f.damage()).toBe(1)
-    expect(f.slots(alice)?.[1]).toEqual({ item: 'diamond_sword', count: 1, durability: { current: 1_000, max: 1_561 } })
+    expect(f.slots(alice)?.[1]?.durability?.current).toBe(1_000)
   })
 
   it.each([
@@ -223,5 +237,20 @@ describe('picking up a thrown item', () => {
     expect(f.pickUp(player, thrown).accepted).toBe(true)
 
     expect(f.slots(player)?.some((stack) => stack?.item === 'stone' && stack.count === (player === alice ? 5 : 2))).toBe(true)
+  })
+
+  it('still keeps it from everyone after the server restarts', () => {
+    const before = fixture()
+    const thrown = before.throwItem(0, 2)
+    before.wait(10)
+    const saved = before.saved()
+    if (saved === undefined) throw new Error('nothing was saved')
+    const f = fixture({ restored: saved })
+
+    f.wait(29)
+    expect(f.pickUp(bob, thrown)).toEqual({ accepted: false, reason: 'invalid-command' })
+    f.wait(1)
+    expect(f.pickUp(bob, thrown).accepted).toBe(true)
+    expect(f.saved()?.thrownItems).toBeUndefined()
   })
 })
