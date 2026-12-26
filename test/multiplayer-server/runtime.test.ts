@@ -500,6 +500,19 @@ describe('multiplayer WebSocket runtime', () => {
     })
   })
 
+  it('reads generated underground gravel through the server terrain reader', () => {
+    const terrain = makeTerrainReader(generatedChunkSource(valueOf(NoiseSeed.result(0))), makeMultiplayerServerCoreParts())
+    let foundGravel = false
+    for (let x = 0; x < 16 && !foundGravel; x += 1) {
+      for (let z = 0; z < 16 && !foundGravel; z += 1) {
+        for (let y = 0; y <= 40 && !foundGravel; y += 1) {
+          foundGravel = valueOf(terrain.blockAt({ x, y, z })) === 'gravel'
+        }
+      }
+    }
+    expect(foundGravel).toBe(true)
+  })
+
   it('uses generated terrain, rejects invalid movement, and restores overrides after restart', async () => {
     const seed = 73
     const worldId = 'persistent-world'
