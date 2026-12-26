@@ -144,9 +144,11 @@ const readFrame = (wire: WireText): Frame => {
   switch (message._tag) {
     case 'AuthoritativeCommandAccepted':
     case 'BrewingCommandAccepted':
+    case 'DrinkPotionCommandAccepted':
       return { world: message.revision, reply: { id: message.commandId, outcome: 'accepted' } }
     case 'AuthoritativeCommandRejected':
     case 'BrewingCommandRejected':
+    case 'DrinkPotionCommandRejected':
       return { world: message.revision, reply: { id: message.commandId, outcome: message.reason } }
     case 'ReplicatedWorldDelta':
     case 'ReplicatedWorldSnapshot':
@@ -264,7 +266,7 @@ type LatencyRow = Readonly<{
 }>
 const everyRtt = [0, 20, 40, 60, 100, 200]
 const longRtts = [60, 200]
-const drink = brew(idleStand, { _tag: 'drink', slot: slot.potion })
+const drink: Command = (player, id, known) => network({ _tag: 'DrinkPotionCommand', ...header(player, id, known), slot: slot.potion })
 const insertWart = brew(idleStand, { _tag: 'insert-ingredient', slot: slot.wart })
 
 const latencyRows: ReadonlyArray<LatencyRow> = [

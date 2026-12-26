@@ -64,7 +64,6 @@ import {
   ZOMBIE_XP_REWARD,
   ZOMBIFIED_PIGLIN_KIND,
   applyStatusEffect,
-  statusEffectOfPotion,
   copyStatusEffectState,
   emptyStatusEffectState,
   POISON_DAMAGE_POINTS,
@@ -183,6 +182,7 @@ import {
 } from '../multiplayer-shared/player-damage-network.js'
 import { decodeCraftingWireMessage, type CraftingCommand, type CraftingCommandResult } from '../multiplayer-shared/crafting-network.js'
 import { advanceBrewing, emptyBrewingState, brewingStateToWire, furnaceStateFromWire, insertBrewingItem, setBrewingBottle, brewingDrops, type BrewingState, type BrewingCommand, type BrewingCommandResult, type BrewingWireMessage, type BrewingRejectionReason, type BrewingWireConversionFailure, type FurnaceWireConversionFailure, type BrewingOperationFailure, type BrewingStandWire, statusEffectsToWire, type StatusEffectsWireFailure, validateServerStatusEffects } from './brewing-stands.js'
+import { potionDrinkEffect } from './potion-drink.js'
 import { acceptsExpectedRevision, type RevisionChange } from './command-revision.js'
 import { savedServerStateFailure, type SavedServerStateFailure } from './legacy-state.js'
 import {
@@ -387,7 +387,9 @@ const playerDamageFingerprint = (command: PlayerDamageCommand): string => JSON.s
 export const craftingResultKey = (player: PlayerId, commandId: string): string => JSON.stringify([player, commandId])
 const craftingFingerprint = (command: CraftingCommand): string => JSON.stringify(command)
 export const brewingResultKey = (player: PlayerId, commandId: string): string => JSON.stringify([player, commandId])
-const brewingFingerprint = (command: BrewingCommand): string => JSON.stringify(command)
+type DrinkPotionCommand = Extract<NetworkMessage, { readonly _tag: 'DrinkPotionCommand' }>
+type DrinkPotionResult = Extract<NetworkMessage, { readonly _tag: 'DrinkPotionCommandAccepted' | 'DrinkPotionCommandRejected' }>
+const brewingFingerprint = (command: BrewingCommand | DrinkPotionCommand): string => JSON.stringify(command)
 export const anvilResultKey = (player: PlayerId, commandId: string): string => JSON.stringify([player, commandId])
 const anvilFingerprint = (command: AnvilCommand): string => JSON.stringify(command)
 export const enchantingResultKey = (player: PlayerId, commandId: string): string => JSON.stringify([player, commandId])
@@ -1631,7 +1633,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     result: PlayerDamageCommandResult
   }>>()
   const craftingResults = new Map<string, Readonly<{ fingerprint: string; result: CraftingCommandResult }>>()
-  const brewingResults = new Map<string, Readonly<{ fingerprint: string; result: BrewingCommandResult }>>()
+  const brewingResults = new Map<string, Readonly<{ fingerprint: string; result: BrewingCommandResult | DrinkPotionResult }>>()
   const anvilResults = new Map<string, Readonly<{ fingerprint: string; result: AnvilCommandResult }>>()
   const enchantingResults = new Map<string, Readonly<{ fingerprint: string; result: EnchantingCommandResult }>>()
   const cachePlayerDamageResult = (
@@ -1650,7 +1652,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const oldestKey = craftingResults.keys().next().value
     if (oldestKey !== undefined) craftingResults.delete(oldestKey)
   }
-  const cacheBrewingResult = (key: string, fingerprint: string, result: BrewingCommandResult): void => {
+  const cacheBrewingResult = (key: string, fingerprint: string, result: BrewingCommandResult | DrinkPotionResult): void => {
     brewingResults.set(key, { fingerprint, result })
     if (brewingResults.size <= commandResultLimit) return
     const oldestKey = brewingResults.keys().next().value
@@ -5048,6 +5050,91 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (Result.isFailure(decoded)) return { accepted: false, reason: 'malformed-frame' }
     const message = decoded.success
 
+    if (message._tag === 'DrinkPotionCommand') {
+      if (client.playerId === null) return { accepted: false, reason: 'join-required' }
+      const playerId = client.playerId
+      const resultKey = brewingResultKey(playerId, message.commandId)
+      const fingerprint = brewingFingerprint(message)
+      const cached = brewingResults.get(resultKey)
+      if (cached !== undefined) {
+        if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
+        if (cached.result._tag !== 'DrinkPotionCommandAccepted' && cached.result._tag !== 'DrinkPotionCommandRejected') return { accepted: false, reason: 'invalid-command' }
+        const sent = sendBrewing(client, cached.result)
+        if (Result.isFailure(sent)) return { accepted: false, reason: 'invalid-command', failure: sent.failure }
+        return cached.result._tag === 'DrinkPotionCommandAccepted'
+          ? { accepted: true, message }
+          : { accepted: false, reason: receiveReasonForRejection(cached.result.reason) }
+      }
+      const rejectDrink = (
+        reason: BrewingRejectionReason,
+        receiveReason: RejectedReceiveReason = 'invalid-command',
+        failure?: MultiplayerServerCoreFailure,
+      ): ReceiveResult => {
+        const result: DrinkPotionResult = { _tag: 'DrinkPotionCommandRejected', commandId: message.commandId, revision, reason }
+        const encoded = encodeBrewing(result)
+        if (Result.isFailure(encoded)) return { accepted: false, reason: 'invalid-command', failure: encoded.failure }
+        if (failure === undefined) cacheBrewingResult(resultKey, fingerprint, result)
+        client.send(encoded.success)
+        return failure === undefined ? { accepted: false, reason: receiveReason } : { accepted: false, reason: receiveReason, failure }
+      }
+      if (message.player !== playerId) return rejectDrink('unauthorized-player', 'identity-spoof')
+      if (message.world !== worldId) return rejectDrink('wrong-world', 'wrong-world')
+      if (!acceptsExpectedRevision(message.expectedRevision, commandFloor, revision)) return rejectDrink('stale-revision')
+      const inventory = inventories.get(playerId)
+      const presence = players.get(playerId)
+      const playerVitals = vitals.get(playerId)
+      if (inventory === undefined || presence === undefined || playerVitals === undefined || playerVitals.health <= 0) return rejectDrink('invalid-command')
+      const source = inventory.slots[message.slot]
+      if (source === null || source === undefined) return rejectDrink('missing-ingredients')
+      const potion = potionDrinkEffect(source.item)
+      if (potion === undefined) return rejectDrink('invalid-command')
+      const nextSlots = inventory.slots.map(cloneStack)
+      nextSlots[message.slot] = source.count === 1 ? null : { ...source, count: source.count - 1 }
+      if (addStackToInventory(nextSlots, { item: 'glass_bottle', count: 1 }) !== null) return rejectDrink('no-room')
+      const nextDurability = [...inventory.durability]
+      if (source.count === 1) nextDurability[message.slot] = null
+      const applied = potion.effect === null ? undefined : applyStatusEffect(statusEffects.get(playerId) ?? emptyStatusEffectState(), potion.effect)
+      if (applied !== undefined && Result.isFailure(applied)) return rejectDrink('invalid-command', 'invalid-command', { _tag: 'StatusEffectApplyFailure', failure: applied.failure })
+      const nextEffects = applied !== undefined && Result.isSuccess(applied) ? applied.success.state : undefined
+      const healing = applied !== undefined && Result.isSuccess(applied)
+        ? applied.success.instantEffects.reduce((total, effect) => total + (effect.type === 'instant_health' ? 4 * 2 ** effect.amplifier : 0), 0)
+        : 0
+      const nextHealth = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, playerVitals.health + healing)
+      const plannedRevision = revisionAfter(1)
+      if (Result.isFailure(plannedRevision)) return rejectDrink('invalid-command', 'invalid-command', plannedRevision.failure)
+      const plannedInventory = inventorySnapshot({ ...inventory, slots: nextSlots, durability: nextDurability })
+      const inventoryFrame = Result.mapError(encodeFrame({ _tag: 'PlayerInventoryDelta', world: worldId, revision: plannedRevision.success, player: playerId, state: plannedInventory }, replicatedOwners), (failure): MultiplayerServerCoreFailure => ({ _tag: 'BrewingEncodingFailure', failure }))
+      if (Result.isFailure(inventoryFrame)) return rejectDrink('invalid-command', 'invalid-command', inventoryFrame.failure)
+      const effectsFrames: Array<WireText> = []
+      if (nextEffects !== undefined && healing === 0) {
+        const visible = statusEffectsToWire(nextEffects)
+        if (Result.isFailure(visible)) return rejectDrink('invalid-command', 'invalid-command', visible.failure)
+        const encoded = encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: plannedRevision.success, player: playerId, state: visible.success })
+        if (Result.isFailure(encoded)) return rejectDrink('invalid-command', 'invalid-command', encoded.failure)
+        effectsFrames.push(encoded.success)
+      }
+      const vitalsFrames = nextHealth === playerVitals.health ? [] : [Result.mapError(encodeFrame({ _tag: 'PlayerVitalsDelta', world: worldId, revision: plannedRevision.success, player: playerId, state: { ...playerVitals, health: nextHealth } }, replicatedOwners), (failure): MultiplayerServerCoreFailure => ({ _tag: 'BrewingEncodingFailure', failure }))]
+      const encodedVitals = Result.all(vitalsFrames)
+      if (Result.isFailure(encodedVitals)) return rejectDrink('invalid-command', 'invalid-command', encodedVitals.failure)
+      const result: DrinkPotionResult = { _tag: 'DrinkPotionCommandAccepted', commandId: message.commandId, revision: plannedRevision.success }
+      const resultFrame = encodeBrewing(result)
+      if (Result.isFailure(resultFrame)) return rejectDrink('invalid-command', 'invalid-command', resultFrame.failure)
+      const advanced = advanceRevision()
+      if (Result.isFailure(advanced)) return rejectDrink('invalid-command', 'invalid-command', advanced.failure)
+      if (source.count === 1) setInventorySlotMetadata(playerId, message.slot, { name: null, enchantment: null })
+      inventory.slots.splice(0, inventory.slots.length, ...nextSlots)
+      inventory.durability.splice(0, inventory.durability.length, ...nextDurability)
+      if (nextEffects !== undefined) statusEffects.set(playerId, nextEffects)
+      playerVitals.health = nextHealth
+      notifyStateChanged()
+      broadcastFrame(inventoryFrame.success)
+      for (const encoded of effectsFrames) broadcastFrame(encoded)
+      for (const encoded of encodedVitals.success) broadcastFrame(encoded)
+      cacheBrewingResult(resultKey, fingerprint, result)
+      client.send(resultFrame.success)
+      return { accepted: true, message }
+    }
+
     if (message._tag === 'BrewingCommand') {
       if (client.playerId === null) return { accepted: false, reason: 'join-required' }
       const command = message
@@ -5057,6 +5144,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const cached = brewingResults.get(resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
+        if (cached.result._tag !== 'BrewingCommandAccepted' && cached.result._tag !== 'BrewingCommandRejected') return { accepted: false, reason: 'invalid-command' }
         const sent = sendBrewing(client, cached.result)
         if (Result.isFailure(sent)) return { accepted: false, reason: 'invalid-command', failure: sent.failure }
         return cached.result._tag === 'BrewingCommandAccepted'
@@ -5090,7 +5178,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (current === undefined) return rejectBrewing('invalid-command')
       let next = current
       const nextSlots = inventory.slots.map(cloneStack)
-      let nextEffects: StatusEffectState | undefined
       switch (command.action._tag) {
         case 'open': break
         case 'insert-fuel':
@@ -5117,52 +5204,24 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           next = collected.success
           break
         }
-        case 'drink': {
-          const source = nextSlots[command.action.slot]
-          if (source === null || source === undefined) return rejectBrewing('missing-ingredients')
-          const potion = source.item === 'potion_of_swiftness' ? 'speed'
-            : source.item === 'potion_of_poison' ? 'poison'
-              : source.item === 'potion_of_regeneration' ? 'regeneration'
-                : source.item === 'awkward_potion' || source.item === 'water_bottle' ? 'awkward' : undefined
-          if (potion === undefined) return rejectBrewing('invalid-command')
-          nextSlots[command.action.slot] = source.count === 1 ? null : { ...source, count: source.count - 1 }
-          if (addStackToInventory(nextSlots, { item: 'glass_bottle', count: 1 }) !== null) return rejectBrewing('no-room')
-          const effect = statusEffectOfPotion(potion)
-          if (effect !== undefined) {
-            const applied = applyStatusEffect(statusEffects.get(playerId) ?? emptyStatusEffectState(), effect)
-            if (Result.isFailure(applied)) return rejectBrewing('invalid-command', 'invalid-command', { _tag: 'StatusEffectApplyFailure', failure: applied.failure })
-            nextEffects = applied.success.state
-          }
-          break
-        }
       }
-      const visibleEffects = statusEffectsToWire(nextEffects ?? statusEffects.get(playerId) ?? emptyStatusEffectState())
-      if (Result.isFailure(visibleEffects)) return rejectBrewing('invalid-command', 'invalid-command', visibleEffects.failure)
       const wire = brewingStateToWire(next)
       if (Result.isFailure(wire)) return rejectBrewing('invalid-command', 'invalid-command', { _tag: 'BrewingStateFailure', failure: wire.failure })
       const plannedRevision = revisionAfter(command.action._tag === 'open' ? 0 : 1)
       if (Result.isFailure(plannedRevision)) return rejectBrewing('invalid-command', 'invalid-command', plannedRevision.failure)
       const deltaFrame = encodeBrewing({ _tag: 'BrewingStandDelta', world: worldId, revision: plannedRevision.success, at, state: wire.success })
       if (Result.isFailure(deltaFrame)) return rejectBrewing('invalid-command', 'invalid-command', deltaFrame.failure)
-      const effectsFrames = Result.all(nextEffects === undefined ? [] : [encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: plannedRevision.success, player: playerId, state: visibleEffects.success })])
-      if (Result.isFailure(effectsFrames)) return rejectBrewing('invalid-command', 'invalid-command', effectsFrames.failure)
       const result: BrewingCommandResult = { _tag: 'BrewingCommandAccepted', commandId: command.commandId, revision: plannedRevision.success }
       const resultFrame = encodeBrewing(result)
       if (Result.isFailure(resultFrame)) return rejectBrewing('invalid-command', 'invalid-command', resultFrame.failure)
       if (command.action._tag !== 'open') {
         const advanced = advanceRevision()
         if (Result.isFailure(advanced)) return rejectBrewing('invalid-command', 'invalid-command', advanced.failure)
-        if (command.action._tag === 'drink' && inventory.slots[command.action.slot]?.count === 1) {
-          setInventorySlotMetadata(playerId, command.action.slot, { name: null, enchantment: null })
-          inventory.durability[command.action.slot] = null
-        }
         inventory.slots.splice(0, inventory.slots.length, ...nextSlots)
         brewingStands.set(positionKey(at), { at, state: next })
-        if (nextEffects !== undefined) statusEffects.set(playerId, nextEffects)
         notifyStateChanged()
         broadcastFrame(deltaFrame.success)
         broadcast({ _tag: 'PlayerInventoryDelta', world: worldId, revision, player: playerId, state: inventorySnapshot(inventory) })
-        for (const frame of effectsFrames.success) broadcastFrame(frame)
       } else {
         client.send(deltaFrame.success)
       }
@@ -5541,6 +5600,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       case 'PlayerDamageCommandRejected':
       case 'BrewingCommandAccepted':
       case 'BrewingCommandRejected':
+      case 'DrinkPotionCommandAccepted':
+      case 'DrinkPotionCommandRejected':
       case 'BrewingStandDelta':
       case 'PlayerStatusEffectsDelta':
       case 'EnchantingCommand':
