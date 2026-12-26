@@ -1,5 +1,11 @@
 # @nerima-games/mc-server
 
+## 0.3.5
+
+### Patch Changes
+
+- Accept fractional positions where a player, a drop or a respawn stands, so that a rejoining player can sleep and an Eye of Ender can be thrown from between two block corners. Beds and changed blocks still need whole coordinates.
+
 ## 0.3.4
 
 ### Patch Changes
