@@ -41,14 +41,14 @@ describe('connection limits', () => {
   })
 
   it('reserves at most 30 registrations per minute including in-flight registrations', () => {
-    vi.useFakeTimers()
-    const limits = createConnectionLimits()
+    let now = 0
+    const limits = createConnectionLimits(() => now)
     const reservations = Array.from({ length: 30 }, () => limits.reserveRegistration())
     expect(reservations.every((reservation) => reservation !== undefined)).toBe(true)
     expect(limits.reserveRegistration()).toBeUndefined()
     for (const reservation of reservations) reservation?.(true)
     expect(limits.reserveRegistration()).toBeUndefined()
-    vi.advanceTimersByTime(60_000)
+    now = 60_000
     expect(limits.reserveRegistration()).toBeDefined()
   })
 

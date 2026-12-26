@@ -40,7 +40,7 @@ export const parseUpgradePath = (target: string | undefined): string | undefined
   }
 }
 
-export const createConnectionLimits = (): ConnectionLimits => {
+export const createConnectionLimits = (readTime: () => number = () => performance.now()): ConnectionLimits => {
   const connections = new Set<LimitedSocket>()
   const pending = new Set<LimitedSocket>()
   const registrations: Array<number> = []
@@ -75,13 +75,13 @@ export const createConnectionLimits = (): ConnectionLimits => {
   }
 
   const reserveRegistration = (): ((registered: boolean) => void) | undefined => {
-    const now = performance.now()
+    const now = readTime()
     while (registrations.length > 0 && (registrations[0] ?? now) <= now - REGISTRATION_WINDOW_MS) registrations.shift()
     if (registrations.length + registrationsInFlight >= MAX_REGISTRATIONS) return undefined
     registrationsInFlight += 1
     return (registered) => {
       registrationsInFlight -= 1
-      if (registered) registrations.push(performance.now())
+      if (registered) registrations.push(readTime())
     }
   }
 
