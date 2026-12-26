@@ -257,6 +257,21 @@ const wholeStateAfterObserverJoins = (fixture: ReturnType<typeof makeFixture>): 
 vi.setConfig({ testTimeout: 20_000 })
 
 describe('multiplayer server authoritative state', () => {
+  it('hits the inside of a ghast body away from its centre', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [
+        { _tag: 'living', entityId: entityId('ghast-target'), entityType: 'ghast', at: { x: 0, y: 70, z: -4 }, health: 20, maxHealth: 20 },
+        { _tag: 'arrow', entityId: entityId('ghast-arrow'), at: { x: 1.5, y: 73, z: -7 }, velocity: { x: 0, y: 0, z: 100 }, damage: 2, owner: null, ageTicks: 0 },
+      ],
+    })
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'ghast-target', health: 18 }),
+    ]))
+  })
+
   it('clears a bow draw when a player leaves before disconnecting', () => {
     let now = 0
     const fixture = makeFixture({
