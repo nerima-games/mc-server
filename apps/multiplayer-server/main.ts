@@ -980,7 +980,6 @@ export const startMultiplayerServer = async (
       if (socket.readyState === WebSocket.OPEN) socket.close(1008, reason)
     }
     const rejectProtocolFrame = (): void => {
-      disconnect()
       if (socket.readyState === WebSocket.OPEN) socket.close(1008, 'invalid multiplayer frame')
     }
     const authenticate = async (resume: PlayerResume): Promise<void> => {
