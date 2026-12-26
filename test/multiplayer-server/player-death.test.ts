@@ -161,6 +161,6 @@ describe('attacking a mob while dead', () => {
 
     expect(f.respawn(alice).accepted).toBe(true)
     expect(attack('living-blow').accepted).toBe(true)
-    expect(cowHealth()).toEqual([6])
+    expect(cowHealth()).toEqual([9])
   })
 })

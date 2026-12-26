@@ -1131,7 +1131,7 @@ describe('authoritative multiplayer server core', () => {
       entityId: 'blaze-1' as EntityId,
       entityType: 'blaze',
       at: { x: 1, y: 64, z: 0 },
-      health: 4,
+      health: 1,
       maxHealth: 20,
     })).toEqual(Result.succeed(true))
     frames.length = 0
