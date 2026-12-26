@@ -19,6 +19,8 @@ type Model = {
 }
 type Edge = { from: string; to: string; action: string }
 type Graph = { initial: string; nodes: Array<{ id: string; state: Model }>; edges: Edge[] }
+type PackedState = [number[], number[], number[], number[], number[], number[], number[], boolean[], number[], ...unknown[]]
+type PackedGraph = { initial: string; nodes: Array<[string, PackedState]>; edges: Array<[string, string, string]> }
 
 const realms = ['overworld', 'nether', 'end'] as const
 const player = PlayerId.make('graph-traveller')
@@ -55,7 +57,14 @@ const requestMatches = (before: Model, after: Model, i: number): boolean => {
     same(pending, after.pending) && same(writing, after.writing) && same(busy, after.busy)
 }
 
-const graph: Graph = JSON.parse(readFileSync('formal/realm.graph.json', 'utf8'))
+const packed: PackedGraph = JSON.parse(readFileSync('formal/realm.graph.json', 'utf8'))
+const graph: Graph = {
+  initial: packed.initial,
+  nodes: packed.nodes.map(([id, [live, latest, pending, writing, arrived, departed, disk, busy, queue]]) => ({
+    id, state: { live, latest, pending, writing, arrived, departed, disk, busy, queue },
+  })),
+  edges: packed.edges.map(([from, to, action]) => ({ from, to, action })),
+}
 const batches = Array.from({ length: Math.ceil(graph.edges.length / 100) }, (_, index) => [graph.edges.slice(index * 100, (index + 1) * 100)])
 
 it.each(batches)('replays TLC graph edges in batch %# against the persistence implementation', async (batch) => {
@@ -96,7 +105,6 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
     const calls: Array<[Realm, number]> = []
     const expected: Array<[Realm, number]> = []
     let active = new Map<Realm, { finish: () => void; value: MultiplayerServerState }>()
-    let completed = new Map<Realm, () => void>()
     const makePersistence = (initialStates: RealmStates) => {
       const ownGeneration = generation
       return createRealmPersistence(initialStates, (realm, saved) => new Promise<void>((resolve) => {
@@ -124,21 +132,14 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
         if (realm === undefined || write === undefined) throw new Error('Missing active write')
         disk[realm] = write.value
         active.delete(realm)
-        completed.set(realm, write.finish)
+        write.finish()
       } else if (action === 'Release') {
-        const index = realms.findIndex((_, i) => before.arrived[i] !== idle && after.arrived[i] === idle)
-        const realm = realms[index]
-        const finish = realm === undefined ? undefined : completed.get(realm)
-        if (realm === undefined || finish === undefined) throw new Error('Missing completed write')
-        completed.delete(realm)
-        finish()
         await Promise.resolve()
       } else if (action === 'WriteStart') {
         await Promise.resolve()
       } else if (action === 'Crash') {
         generation += 1
         active = new Map()
-        completed = new Map()
       } else if (action === 'Restart') {
         const resolved = resolvePlayerRealms(disk).states
         expect(realms.map((realm) => value(resolved[realm]))).toEqual(after.live)

@@ -77,6 +77,17 @@ const parseState = (label) => {
   return result
 }
 
+const addNode = (node, nodes) => {
+  if (nodes.has(node.id)) {
+    throw new Error(`Duplicate node ${node.id}`)
+  }
+  nodes.set(node.id, parseState(JSON.parse(`"${node.label}"`)))
+  if (/style\s*=\s*filled/.test(node.options)) {
+    return node.id
+  }
+  return null
+}
+
 const parseLine = (line, nodes, edges) => {
   const edge = /^\s*(?<from>-?\d+) -> (?<to>-?\d+) \[label="(?<action>(?:\\.|[^"\\])*)"/.exec(line)?.groups
   if (edge) {
@@ -85,14 +96,7 @@ const parseLine = (line, nodes, edges) => {
   }
   const node = /^\s*(?<id>-?\d+) \[label="(?<label>(?:\\.|[^"\\])*)"(?<options>.*)\]/.exec(line)?.groups
   if (node) {
-    if (nodes.has(node.id)) {
-      throw new Error(`Duplicate node ${node.id}`)
-    }
-    nodes.set(node.id, parseState(JSON.parse(`"${node.label}"`)))
-    if (/style\s*=\s*filled/.test(node.options)) {
-      return node.id
-    }
-    return null
+    return addNode(node, nodes)
   }
   if (/^\s*-?\d+\s*->/.test(line) || /^\s*-?\d+\s*\[label=/.test(line)) {
     throw new Error(`Invalid graph line: ${line}`)
@@ -111,21 +115,33 @@ const validate = (initial, nodes, edges) => {
   }
 }
 
+const selectInitial = (initial, candidate) => {
+  if (candidate === null) {
+    return initial
+  }
+  if (initial !== null) {
+    throw new Error('Multiple initial nodes')
+  }
+  return candidate
+}
+
+const serialize = (initial, nodes, edges) => {
+  const orderedNodes = [...nodes].sort(([left], [right]) => left.localeCompare(right, 'en')).map(([id, state]) => [id, [
+    state.live, state.latest, state.pending, state.writing, state.arrived, state.departed, state.disk,
+    state.busy, state.queue, state.moves, state.crashes, state.high, state.running, state.restarted,
+  ]])
+  edges.sort((left, right) => left.from.localeCompare(right.from, 'en') || left.to.localeCompare(right.to, 'en') || left.action.localeCompare(right.action, 'en'))
+  const orderedEdges = edges.map(({ action, from, to }) => [from, to, action])
+  return `${JSON.stringify({ edges: orderedEdges, initial, nodes: orderedNodes })}\n`
+}
+
 export const parseGraph = (dot) => {
   const nodes = new Map()
   const edges = []
   let initial = null
   for (const line of dot.split('\n')) {
-    const candidate = parseLine(line, nodes, edges)
-    if (candidate !== null) {
-      if (initial !== null) {
-        throw new Error('Multiple initial nodes')
-      }
-      initial = candidate
-    }
+    initial = selectInitial(initial, parseLine(line, nodes, edges))
   }
   validate(initial, nodes, edges)
-  const orderedNodes = [...nodes].sort(([left], [right]) => left.localeCompare(right, 'en')).map(([id, state]) => ({ id, state }))
-  edges.sort((left, right) => left.from.localeCompare(right.from, 'en') || left.to.localeCompare(right.to, 'en') || left.action.localeCompare(right.action, 'en'))
-  return `${JSON.stringify({ edges, initial, nodes: orderedNodes })}\n`
+  return serialize(initial, nodes, edges)
 }

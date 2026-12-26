@@ -1,5 +1,5 @@
-import { fileURLToPath } from 'node:url'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 const FAILURE = 1

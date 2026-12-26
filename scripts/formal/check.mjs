@@ -1,7 +1,8 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { mkdirSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 
+import { distinctStates } from './stats.mjs'
 import { parseGraph } from './graph.mjs'
 
 const SUCCESS = 0
@@ -9,6 +10,7 @@ const INVARIANT_FAILURE = 12
 const MAX_SECONDS = 300
 const MILLISECONDS_PER_SECOND = 1000
 const OUTPUT_LIMIT = 33554432
+const JSON_SPACES = 2
 const formal = fileURLToPath(new URL('../../formal/', import.meta.url))
 const expected = JSON.parse(readFileSync(new URL('../../formal/expected.json', import.meta.url), 'utf8'))
 const started = Date.now()
@@ -26,9 +28,8 @@ const run = (config, seconds, extra = []) => {
 }
 
 const correct = run('Realm.cfg', MAX_SECONDS)
-const count = correct.output.match(/(?<count>[\d,]+) distinct states found/)?.groups?.count
 if (correct.status !== SUCCESS || !correct.output.includes('Model checking completed. No error has been found.') ||
-    typeof count !== 'string' || Number(count.replaceAll(',', '')) !== expected.distinctStates) {
+    distinctStates(correct.output) !== expected.distinctStates) {
   throw new Error(`Realm.cfg failed (exit ${correct.status}):\n${correct.output}`)
 }
 process.stdout.write(`Realm.cfg: ${expected.distinctStates} distinct states in ${Date.now() - started} ms\n`)
@@ -56,3 +57,4 @@ for (const property of ['NeverLost', 'OneRealm', 'LatestWins', 'NoRollback']) {
   }
   process.stdout.write(`Break${property}.cfg: detected ${property}\n`)
 }
+writeFileSync(new URL('../../.reinloom/check-timing.json', import.meta.url), `${JSON.stringify({ elapsedMs: Date.now() - started }, null, JSON_SPACES)}\n`)
