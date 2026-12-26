@@ -308,10 +308,9 @@ describe('multiplayer WebSocket runtime', () => {
     const socket = await connect(runtime)
     const closed = waitForClose(socket)
     const observed = messagesBeforePong(observer, 43)
-    const authentication = authenticate(socket, 'runtime-player')
+    socket.send(JSON.stringify({ _tag: 'PlayerResume', player: 'runtime-player' }))
     socket.send(encode({ _tag: 'PlayerJoin', player: 'runtime-player' as PlayerId, name: 'Runtime Player' as PlayerName, at: { x: 0, y: 64, z: 0 } }))
     socket.send(Buffer.from('invalid'))
-    await authentication
     expect(await closed).toBe(1008)
     observer.send(encode({ _tag: 'Ping', nonce: 43 }))
     expect((await observed).filter((message) =>
