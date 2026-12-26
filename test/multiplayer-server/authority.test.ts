@@ -272,6 +272,26 @@ describe('multiplayer server authoritative state', () => {
     ]))
   })
 
+  it.each([
+    ['on the side face', 2, 73, -7, 18],
+    ['outside the side face', 2.01, 73, -7, 20],
+    ['above the body', 1.5, 74.01, -7, 20],
+    ['starting inside the body', 1.5, 73, -4, 18],
+  ])('handles an arrow %s', (_description, x, y, z, health) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [
+        { _tag: 'living', entityId: entityId('ghast-target'), entityType: 'ghast', at: { x: 0, y: 70, z: -4 }, health: 20, maxHealth: 20 },
+        { _tag: 'arrow', entityId: entityId('ghast-arrow'), at: { x, y, z }, velocity: { x: 0, y: 0, z: 100 }, damage: 2, owner: null, ageTicks: 0 },
+      ],
+    })
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'ghast-target', health }),
+    ]))
+  })
+
   it('clears a bow draw when a player leaves before disconnecting', () => {
     let now = 0
     const fixture = makeFixture({
