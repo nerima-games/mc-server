@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import { Result } from 'effect'
 import { CommandId, decodeFrame, encodeFrame, type NetworkMessage, PlayerId, PlayerName, WorldId } from '@nerima-games/mx-multiplayer'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 
 import { generatedChunkSource, NoiseSeed } from '@nerima-games/mc-worldgen'
@@ -14,6 +14,7 @@ import { AIR_BLOCK_ID } from '@nerima-games/mc-kernel'
 
 import { makeTerrainReader } from '../../apps/multiplayer-server/core'
 import { makeMultiplayerServerCoreParts } from '../../apps/multiplayer-server/entrypoints/core-parts'
+import * as reconnectAuth from '../../apps/multiplayer-server/reconnect-auth'
 import {
   resolveMultiplayerRuntimeOptions,
   startMultiplayerServer,
@@ -292,6 +293,103 @@ describe('multiplayer WebSocket runtime', () => {
     const replacementSnapshot = nextMessage(replacement)
     replacement.send(encode({ ...join, player: 'runtime-player' as PlayerId }))
     expect((await replacementSnapshot)._tag).toBe('WorldSnapshot')
+  })
+
+  it('does not join after a binary frame arrives during the handshake', async () => {
+    let releaseAuthentication!: () => void
+    const authenticationGate = new Promise<void>((resolve) => { releaseAuthentication = resolve })
+    let authenticationStarted!: () => void
+    const authenticationPending = new Promise<void>((resolve) => { authenticationStarted = resolve })
+    let binaryRejected!: () => void
+    const binaryRejection = new Promise<void>((resolve) => { binaryRejected = resolve })
+    const originalCreate = reconnectAuth.createReconnectAuth
+    const createSpy = vi.spyOn(reconnectAuth, 'createReconnectAuth').mockImplementation(async (...args) => {
+      const auth = await originalCreate(...args)
+      return {
+        ...auth,
+        issue: async (player) => {
+          if (player === 'runtime-player') {
+            authenticationStarted()
+            await authenticationGate
+          }
+          return auth.issue(player)
+        },
+      }
+    })
+    const close = WebSocket.prototype.close
+    let rejectedSocket: WebSocket | undefined
+    const closeSpy = vi.spyOn(WebSocket.prototype, 'close').mockImplementation(function (this: WebSocket, code, reason) {
+      if (code === 1008) {
+        if (reason?.toString() === 'invalid multiplayer frame') {
+          rejectedSocket = this
+          binaryRejected()
+        }
+        return
+      }
+      close.call(this, code, reason)
+    })
+    try {
+      const runtime = await startServer({
+        host: '127.0.0.1', port: 0, worldId: 'runtime-world', seed: 73, installSignalHandlers: false,
+      })
+      runtimes.push(runtime)
+      const observer = await connect(runtime)
+      await authenticate(observer, 'observer')
+      const snapshot = nextMessage(observer)
+      observer.send(encode({ _tag: 'PlayerJoin', player: 'observer' as PlayerId, name: 'Observer' as PlayerName, at: { x: 0, y: 64, z: 0 } }))
+      await snapshot
+
+      const socket = await connect(runtime)
+      const closed = waitForClose(socket)
+      const observed = messagesBeforePong(observer, 43)
+      socket.send(JSON.stringify({ _tag: 'PlayerResume', player: 'runtime-player' }))
+      await authenticationPending
+      socket.send(encode({ _tag: 'PlayerJoin', player: 'runtime-player' as PlayerId, name: 'Runtime Player' as PlayerName, at: { x: 0, y: 64, z: 0 } }))
+      socket.send(Buffer.from('invalid'))
+      await binaryRejection
+      releaseAuthentication()
+      await new Promise<void>((resolve) => { setImmediate(resolve) })
+      closeSpy.mockRestore()
+      if (rejectedSocket === undefined) throw new Error('binary frame was not rejected')
+      close.call(rejectedSocket, 1008, 'invalid multiplayer frame')
+      expect(await closed).toBe(1008)
+      observer.send(encode({ _tag: 'Ping', nonce: 43 }))
+      expect((await observed).filter((message) =>
+        (message._tag === 'PlayerJoin' || message._tag === 'PlayerLeave') && message.player === 'runtime-player',
+      )).toEqual([])
+    } finally {
+      releaseAuthentication()
+      closeSpy.mockRestore()
+      createSpy.mockRestore()
+    }
+  })
+
+  it('does not apply a valid move queued after an identity-spoofed move', async () => {
+    const runtime = await startServer({
+      host: '127.0.0.1', port: 0, worldId: 'runtime-world', seed: 73, installSignalHandlers: false,
+    })
+    runtimes.push(runtime)
+    const observer = await connect(runtime)
+    await authenticate(observer, 'observer')
+    const observerSnapshot = nextMessage(observer)
+    observer.send(encode({ _tag: 'PlayerJoin', player: 'observer' as PlayerId, name: 'Observer' as PlayerName, at: { x: 0, y: 64, z: 0 } }))
+    await observerSnapshot
+    const socket = await connect(runtime)
+    await authenticate(socket, 'runtime-player')
+    const snapshot = nextMessage(socket)
+    socket.send(encode({ _tag: 'PlayerJoin', player: 'runtime-player' as PlayerId, name: 'Runtime Player' as PlayerName, at: { x: 0, y: 64, z: 0 } }))
+    const joined = await snapshot
+    if (joined._tag !== 'WorldSnapshot' || joined.players[0] === undefined) throw new Error('missing player snapshot')
+    const player = joined.players.find((entry) => entry.player === 'runtime-player')
+    if (player === undefined) throw new Error('missing joined player')
+    const observed = messagesBeforePong(observer, 44)
+    const closed = waitForClose(socket)
+    const move = { _tag: 'PlayerMove', at: { ...player.at, x: player.at.x + 0.25 }, facing: { yawRadians: 0, pitchRadians: 0 } } as const
+    socket.send(encode({ ...move, player: 'other-player' as PlayerId }))
+    socket.send(encode({ ...move, player: 'runtime-player' as PlayerId }))
+    expect(await closed).toBe(1008)
+    observer.send(encode({ _tag: 'Ping', nonce: 44 }))
+    expect((await observed).filter((message) => message._tag === 'PlayerMove' && message.player === 'runtime-player' && message.at.x === move.at.x)).toEqual([])
   })
 
   it('closes an active socket after PlayerLeave', async () => {
