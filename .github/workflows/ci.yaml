@@ -90,6 +90,9 @@ jobs:
       - name: Verify
         run: nix develop --command pnpm verify
 
+      - name: Check realm persistence mutations
+        run: nix develop --command node scripts/formal/mutate.mjs
+
       - name: Changeset status
         if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release/')
         run: |
