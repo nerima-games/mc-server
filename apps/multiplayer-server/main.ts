@@ -54,6 +54,7 @@ import {
   type GeneratedBlockReadFailure,
 } from './core.js'
 import { validateServerStatusEffects } from './brewing-stands.js'
+import { createConnectionLimits, exceedsPlayerLength, parseUpgradePath } from './connection-limits.js'
 import { makeMultiplayerServerCoreParts } from './entrypoints/core-parts.js'
 import { loadLegacyPlayerClaims } from './legacy-player-claims.js'
 import { migrateLegacyBrewingState, migrateLegacyFurnaces, savedServerStateFailure, type SavedServerStateFailure } from './legacy-state.js'
@@ -923,6 +924,7 @@ export const startMultiplayerServer = async (
     : createServer(requestHandler)
   // The largest protocol frame is the Wither payload; reject larger frames before decoding or queuing commands.
   const sockets = new WebSocketServer({ noServer: true, maxPayload: WITHER_MAX_WIRE_LENGTH })
+  const connectionLimits = createConnectionLimits()
   const activePlayers = new Map<PlayerId, Readonly<{ clientId: string; evict: () => void }>>()
   // Maps a player id to the connection whose handshake holds it; only that connection may release it.
   const reservedPlayers = new Map<PlayerId, string>()
@@ -930,20 +932,30 @@ export const startMultiplayerServer = async (
   const MAX_PENDING_MULTIPLAYER_BYTES = 8 * 1024 * 1024
 
   server.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => socket.destroy())
+    const path = parseUpgradePath(request.url)
+    if (path === undefined) {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n', () => socket.destroy())
+      return
+    }
     if (!isAllowedWebSocketOrigin(request.headers.origin, transportSecurity)) {
       socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
       socket.destroy()
       return
     }
-    const path = new URL(request.url ?? '/', `http://${request.headers.host ?? 'localhost'}`).pathname
     if (path !== '/ws') {
       socket.destroy()
+      return
+    }
+    if (!connectionLimits.canUpgrade()) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n', () => socket.destroy())
       return
     }
     sockets.handleUpgrade(request, socket, head, (webSocket) => sockets.emit('connection', webSocket, request))
   })
 
   sockets.on('connection', (socket) => {
+    const markAuthenticated = connectionLimits.track(socket)
     const clientId = randomUUID()
     let disconnected = false
     let authenticatedPlayer: PlayerId | undefined
@@ -992,7 +1004,18 @@ export const startMultiplayerServer = async (
         rejectHandshake('player id already connected')
         return
       }
+      const isNewPlayer = !reconnectAuth.has(player) && !legacyPlayers.has(player)
+      if (isNewPlayer && exceedsPlayerLength(player)) {
+        rejectHandshake('player id too long')
+        return
+      }
+      const finishRegistration = isNewPlayer ? connectionLimits.reserveRegistration() : undefined
+      if (isNewPlayer && finishRegistration === undefined) {
+        rejectHandshake('registration limit reached')
+        return
+      }
       reservedPlayers.set(player, clientId)
+      let registered = false
       try {
         incumbent?.evict()
         let token: string | undefined
@@ -1027,8 +1050,9 @@ export const startMultiplayerServer = async (
           token = verifiedLegacyRegistration ? await reconnectAuth.issue(player) : undefined
         } else {
           token = await reconnectAuth.issue(player)
+          registered = token !== undefined
         }
-        if (token === undefined || disconnected) {
+        if (token === undefined || disconnected || socket.readyState !== WebSocket.OPEN) {
           releaseReservation(player)
           rejectHandshake(
             legacyPlayers.has(player)
@@ -1039,9 +1063,12 @@ export const startMultiplayerServer = async (
         }
         authenticatedPlayer = player
         socket.send(encodePlayerResumeAccepted(player, token))
+        markAuthenticated()
       } catch {
         releaseReservation(player)
         rejectHandshake('reconnect authentication error')
+      } finally {
+        finishRegistration?.(registered)
       }
     }
     const send = (frame: WireText): void => {
@@ -1107,6 +1134,7 @@ export const startMultiplayerServer = async (
           Result.isFailure(decoded)
           || decoded.success._tag !== 'PlayerJoin'
           || decoded.success.player !== authenticatedPlayer
+          || exceedsPlayerLength(decoded.success.name)
         ) {
           rejectHandshake('player join did not match authenticated identity')
           return
