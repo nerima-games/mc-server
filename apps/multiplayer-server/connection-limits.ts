@@ -7,6 +7,12 @@ interface LimitedSocket {
   readonly once: (event: 'close', listener: () => void) => unknown
 }
 
+interface ConnectionLimits {
+  readonly canUpgrade: () => boolean
+  readonly track: (socket: LimitedSocket) => () => void
+  readonly reserveRegistration: () => ((registered: boolean) => void) | undefined
+}
+
 export const MAX_CONNECTIONS = 256
 export const MAX_PENDING_CONNECTIONS = 64
 const MAX_PLAYER_LENGTH = 64
@@ -34,7 +40,7 @@ export const parseUpgradePath = (target: string | undefined): string | undefined
   }
 }
 
-export const createConnectionLimits = () => {
+export const createConnectionLimits = (): ConnectionLimits => {
   const connections = new Set<LimitedSocket>()
   const pending = new Set<LimitedSocket>()
   const registrations: Array<number> = []
