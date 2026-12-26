@@ -112,7 +112,7 @@ it('continues to accept previously registered ids longer than 64 characters', as
 
 it('rejects an upgrade beyond 64 pending connections with 503', async () => {
   const runtime = await start()
-  for (let index = 0; index < 64; index += 1) await open(runtime)
+  await Promise.all(Array.from({ length: 64 }, () => open(runtime)))
   const status = await new Promise<number | undefined>((resolve, reject) => {
     const socket = new WebSocket(`ws://${runtime.host}:${String(runtime.port)}/ws`)
     socket.once('unexpected-response', (_request, response) => {
@@ -181,12 +181,17 @@ it('closes a client that does not pong and retains one that does', async () => {
     silent.once('open', resolve)
     silent.once('error', reject)
   })
+  const silentClosed = closed(silent)
   await resume(silent, 'silent-client')
   const responsive = await open(runtime)
+  let pings = 0
+  const secondPing = new Promise<void>((resolve) => {
+    responsive.on('ping', () => {
+      pings += 1
+      if (pings === 2) resolve()
+    })
+  })
   await resume(responsive, 'responsive-client')
-  const silentClosed = closed(silent)
-  await new Promise<void>((resolve) => responsive.once('ping', () => resolve()))
-  const secondPing = new Promise<void>((resolve) => responsive.once('ping', () => resolve()))
   expect(await silentClosed).toBe(1006)
   await secondPing
   expect(responsive.readyState).toBe(WebSocket.OPEN)
