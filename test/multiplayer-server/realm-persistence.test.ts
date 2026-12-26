@@ -87,13 +87,19 @@ const stop = async (runtime: MultiplayerRuntime): Promise<void> => {
   await runtime.close()
 }
 
-const nextMessage = <Tag extends NetworkMessage['_tag']>(socket: WebSocket, tag: Tag): Promise<Extract<NetworkMessage, { readonly _tag: Tag }>> =>
+const nextMessage = <Tag extends NetworkMessage['_tag']>(
+  socket: WebSocket,
+  tag: Tag,
+  matches: (message: Extract<NetworkMessage, { readonly _tag: Tag }>) => boolean = () => true,
+): Promise<Extract<NetworkMessage, { readonly _tag: Tag }>> =>
   new Promise((resolve) => {
     const receive = (data: WebSocket.RawData): void => {
       const decoded = decodeFrame(data.toString(), replicatedOwners)
       if (Result.isFailure(decoded) || decoded.success._tag !== tag) return
+      const message = decoded.success as Extract<NetworkMessage, { readonly _tag: Tag }>
+      if (!matches(message)) return
       socket.off('message', receive)
-      resolve(decoded.success as Extract<NetworkMessage, { readonly _tag: Tag }>)
+      resolve(message)
     }
     socket.on('message', receive)
   })
@@ -101,6 +107,7 @@ const nextMessage = <Tag extends NetworkMessage['_tag']>(socket: WebSocket, tag:
 const firstItem = ({ inventories }: Extract<NetworkMessage, { readonly _tag: 'AuthoritativeSnapshot' }>) =>
   inventories.find((inventory) => inventory.player === player)?.state.slots[0]?.item
 
+/** `firstTick` resolves once the realm the player joined has finished its first tick with them in it. */
 const joinServer = async (runtime: MultiplayerRuntime) => {
   const socket = new WebSocket(`ws://127.0.0.1:${String(runtime.port)}/ws`)
   await once(socket, 'open')
@@ -109,20 +116,24 @@ const joinServer = async (runtime: MultiplayerRuntime) => {
   await authenticated
   const world = nextMessage(socket, 'WorldSnapshot')
   const authority = nextMessage(socket, 'AuthoritativeSnapshot')
+  const ticked = nextMessage(socket, 'WorldTimeWeatherDelta')
   socket.send(Result.getOrThrow(encodeFrame({
     _tag: 'PlayerJoin', player, name: PlayerName.make('Traveller'), at: { x: 0, y: 64, z: 0 },
   })))
-  return { socket, world: await world, authority: await authority }
+  return { socket, world: await world, authority: await authority, firstTick: async () => { await ticked } }
 }
 
+/** Resolves once the nether has finished its first tick with the player in it: only then does it send them its time. */
 const enterNether = async ({ socket, world }: Awaited<ReturnType<typeof joinServer>>) => {
   const at = Option.getOrThrow(Option.fromUndefinedOr(world.players.find((present) => present.player === player))).at
   const arrived = nextMessage(socket, 'RealmTransferSnapshot')
+  const ticked = nextMessage(socket, 'WorldTimeWeatherDelta', (delta) => delta.world !== world.world)
   socket.send(Result.getOrThrow(encodeFrame({
     _tag: 'NetherPortalUseCommand', commandId: CommandId.make('enter-nether'), player, world: world.world,
     expectedRevision: world.revision, portal: { x: at.x - 1, y: at.y, z: at.z },
   })))
-  return arrived
+  await arrived
+  await ticked
 }
 
 const nextCommits = async (path: string, count: number): Promise<void> => {
@@ -165,9 +176,10 @@ describe('a player held by the saves of two realms', () => {
     expect(inventories[0].state.slots[0]).toMatchObject(unselected.inventories[0].state.slots[0])
     expect({ vitals, playerPositions }).toEqual({ vitals: unselected.vitals, playerPositions: unselected.playerPositions })
 
-    const { authority } = await joinServer(runtime)
+    const { authority, firstTick } = await joinServer(runtime)
     expect(authority.world).toBe('nether')
     expect(firstItem(authority)).toBe('stone')
+    await firstTick()
     await nextCommits(join(directory, 'state.json.end'), 1)
     await stop(runtime)
     expect((await stateOf(join(directory, 'state.json.end'))).inventories).toEqual([])
