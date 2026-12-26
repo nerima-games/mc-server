@@ -33,6 +33,9 @@ jobs:
         with:
           public-api-baseline: .github/conformance/public-api-baseline.json
 
+      - name: Check realm persistence model
+        run: nix develop .#formal --command node scripts/formal/check.mjs
+
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 20
