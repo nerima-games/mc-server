@@ -55,8 +55,10 @@ const requestMatches = (before: Model, after: Model, i: number): boolean => {
     same(pending, after.pending) && same(writing, after.writing) && same(busy, after.busy)
 }
 
-it('replays every TLC graph edge against the persistence implementation', async () => {
-  const graph: Graph = JSON.parse(readFileSync('formal/realm.graph.json', 'utf8'))
+const graph: Graph = JSON.parse(readFileSync('formal/realm.graph.json', 'utf8'))
+const batches = Array.from({ length: Math.ceil(graph.edges.length / 100) }, (_, index) => [graph.edges.slice(index * 100, (index + 1) * 100)])
+
+it.each(batches)('replays TLC graph edges in batch %# against the persistence implementation', async (batch) => {
   const states = new Map(graph.nodes.map(({ id, state }) => [id, state]))
   const outgoing = new Map<string, Edge[]>()
   for (const edge of graph.edges) outgoing.set(edge.from, [...outgoing.get(edge.from) ?? [], edge])
@@ -73,7 +75,7 @@ it('replays every TLC graph edge against the persistence implementation', async 
   }
   expect(queue).toHaveLength(graph.nodes.length)
 
-  for (const final of graph.edges) {
+  for (const final of batch) {
     const path = [final]
     let node = final.from
     while (node !== graph.initial) {

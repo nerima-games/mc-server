@@ -1,7 +1,10 @@
+import { fileURLToPath } from 'node:url'
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 
+const FAILURE = 1
+const UNIQUE_PARTS = 2
+const OUTPUT_LIMIT = 4194304
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const implementation = readFileSync(new URL('../../apps/multiplayer-server/realm-persistence.ts', import.meta.url), 'utf8')
 const test = readFileSync(new URL('../../test/multiplayer-server/realm-model.test.ts', import.meta.url), 'utf8')
@@ -17,41 +20,45 @@ const cases = [
 ]
 
 const replaceOnce = (source, from, to) => {
-  if (source.split(from).length !== 2) throw new Error(`Expected exactly one mutation site: ${from}`)
+  if (source.split(from).length !== UNIQUE_PARTS) {
+    throw new Error(`Expected exactly one mutation site: ${from}`)
+  }
   return source.replace(from, to)
 }
 
+const runTest = ({ file, name, property, selection }) => {
+  const result = spawnSync('pnpm', ['exec', 'vitest', 'run', file, ...selection], {
+    cwd: root, encoding: 'utf8', maxBuffer: OUTPUT_LIMIT,
+  })
+  if (result.error) {
+    throw result.error
+  }
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
+  if (result.status !== FAILURE || !output.includes(name) || !output.includes('AssertionError') || !/\d+ failed/.test(output)) {
+    throw new Error(`${property} mutation was not detected by ${file} (exit ${result.status}):\n${output}`)
+  }
+}
+
+const create = (path, content, generated) => {
+  writeFileSync(path, content, { flag: 'wx' })
+  generated.push(path)
+}
+
 for (const [property, from, to] of cases) {
-  let mutantCreated = false
-  let testCreated = false
-  let graphTestCreated = false
+  const generated = []
   try {
     const mutant = replaceOnce(replaceOnce(implementation, from, to), "'./latest-state-persistence.js'", "'../../apps/multiplayer-server/latest-state-persistence.js'")
     const mutantTest = replaceOnce(test, "'../../apps/multiplayer-server/realm-persistence'", "'./realm-mutant-generated'")
     const mutantGraphTest = replaceOnce(graphTest, "'../../apps/multiplayer-server/realm-persistence'", "'./realm-mutant-generated'")
-    writeFileSync(mutantPath, mutant, { flag: 'wx' })
-    mutantCreated = true
-    writeFileSync(testPath, mutantTest, { flag: 'wx' })
-    testCreated = true
-    writeFileSync(graphTestPath, mutantGraphTest, { flag: 'wx' })
-    graphTestCreated = true
-    for (const [file, name, selection] of [
-      ['test/multiplayer-server/realm-mutant-generated.test.ts', `${property}:`, ['-t', `${property}:`]],
-      ['test/multiplayer-server/realm-graph-mutant-generated.test.ts', 'replays every TLC graph edge', []],
-    ]) {
-      const result = spawnSync('pnpm', ['exec', 'vitest', 'run', file, ...selection], {
-        cwd: root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024,
-      })
-      const output = `${result.stdout ?? ''}${result.stderr ?? ''}`
-      if (result.error) throw result.error
-      if (result.status !== 1 || !output.includes(name) || !output.includes('AssertionError') || !/1 failed/.test(output)) {
-        throw new Error(`${property} mutation was not detected by ${file} (exit ${result.status}):\n${output}`)
-      }
-    }
-    console.log(`${property}: property and graph tests detected the implementation mutation (exit 1)`)
+    create(mutantPath, mutant, generated)
+    create(testPath, mutantTest, generated)
+    create(graphTestPath, mutantGraphTest, generated)
+    runTest({ file: 'test/multiplayer-server/realm-mutant-generated.test.ts', name: `${property}:`, property, selection: ['-t', `${property}:`] })
+    runTest({ file: 'test/multiplayer-server/realm-graph-mutant-generated.test.ts', name: 'replays TLC graph edges', property, selection: [] })
+    process.stdout.write(`${property}: property and graph tests detected the implementation mutation (exit 1)\n`)
   } finally {
-    if (graphTestCreated) unlinkSync(graphTestPath)
-    if (testCreated) unlinkSync(testPath)
-    if (mutantCreated) unlinkSync(mutantPath)
+    for (const path of generated.reverse()) {
+      unlinkSync(path)
+    }
   }
 }

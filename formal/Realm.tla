@@ -1,8 +1,8 @@
 ------------------------------ MODULE Realm ------------------------------
 EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC
 
-CONSTANTS MaxMoves, MaxCrashes, BreakLoss, BreakOne, BreakLatest, BreakRollback
-Realms == 1..3
+CONSTANTS RealmCount, MaxMoves, MaxCrashes, BreakLoss, BreakOne, BreakLatest, BreakRollback
+Realms == 1..RealmCount
 Empty == -1
 Idle == -2
 Maximum(s) == CHOOSE n \in s : \A m \in s : n >= m

@@ -45,6 +45,7 @@ jobs:
             .reinloom/expected.json
             .reinloom/realm.dot
             .reinloom/realm.graph.json
+            .reinloom/timing.json
           include-hidden-files: true
           if-no-files-found: warn
 
