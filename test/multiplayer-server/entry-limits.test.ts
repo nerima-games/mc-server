@@ -4,11 +4,13 @@ import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { decodeFrame, encodeFrame, PlayerId, PlayerName } from '@nerima-games/mx-multiplayer'
 import { Result } from 'effect'
 import { afterEach, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 
 import { startMultiplayerServer, type MultiplayerRuntime } from '../../apps/multiplayer-server/main'
+import { replicatedOwners } from './codec'
 
 const runtimes: Array<MultiplayerRuntime> = []
 const clients: Array<WebSocket> = []
@@ -43,6 +45,21 @@ const resume = (socket: WebSocket, player: string): Promise<string> => new Promi
 
 const closed = (socket: WebSocket): Promise<number> => new Promise((resolve) => {
   socket.once('close', resolve)
+})
+
+const joinFrame = (player: string, name: string): string => Result.getOrThrow(encodeFrame({
+  _tag: 'PlayerJoin', player: PlayerId.make(player), name: PlayerName.make(name), at: { x: 0, y: 64, z: 0 },
+}))
+
+const nextSnapshot = (socket: WebSocket): Promise<void> => new Promise((resolve, reject) => {
+  socket.on('message', function onMessage(data) {
+    const decoded = decodeFrame(data.toString(), replicatedOwners)
+    if (Result.isFailure(decoded) || decoded.success._tag !== 'WorldSnapshot') return
+    socket.off('message', onMessage)
+    resolve()
+  })
+  socket.once('error', reject)
+  socket.once('close', () => reject(new Error('socket closed before snapshot')))
 })
 
 it('keeps health available after an invalid upgrade target', async () => {
@@ -168,9 +185,9 @@ it('closes an idle unauthenticated connection and allows another client to join'
   expect(await closed(idle)).toBe(1006)
   const client = await open(runtime)
   expect(JSON.parse(await resume(client, 'after-timeout'))).toMatchObject({ _tag: 'PlayerResumeAccepted' })
-  const response = new Promise<string>((resolve) => client.once('message', (data) => resolve(data.toString())))
-  client.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'after-timeout', name: 'After timeout', at: { x: 0, y: 64, z: 0 } }))
-  expect(JSON.parse(await response)).toMatchObject({ _tag: 'WorldSnapshot' })
+  const response = nextSnapshot(client)
+  client.send(joinFrame('after-timeout', 'After timeout'))
+  await response
 }, 20_000)
 
 it('closes a client that does not pong and retains one that does', async () => {
@@ -201,13 +218,13 @@ it('accepts a player name of 64 characters and rejects 65', async () => {
   const runtime = await start()
   const accepted = await open(runtime)
   await resume(accepted, 'name-accepted')
-  const response = new Promise<string>((resolve) => accepted.once('message', (data) => resolve(data.toString())))
-  accepted.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'name-accepted', name: 'a'.repeat(64), at: { x: 0, y: 64, z: 0 } }))
-  expect(JSON.parse(await response)).toMatchObject({ _tag: 'WorldSnapshot' })
+  const response = nextSnapshot(accepted)
+  accepted.send(joinFrame('name-accepted', 'a'.repeat(64)))
+  await response
   const rejected = await open(runtime)
   await resume(rejected, 'name-rejected')
   const close = closed(rejected)
-  rejected.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'name-rejected', name: 'b'.repeat(65), at: { x: 0, y: 64, z: 0 } }))
+  rejected.send(joinFrame('name-rejected', 'b'.repeat(65)))
   expect(await close).toBe(1008)
 })
 
@@ -215,12 +232,12 @@ it('counts supplementary characters in player names as one code point', async ()
   const runtime = await start()
   const accepted = await open(runtime)
   await resume(accepted, 'unicode-name-accepted')
-  const response = new Promise<string>((resolve) => accepted.once('message', (data) => resolve(data.toString())))
-  accepted.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'unicode-name-accepted', name: '😀'.repeat(64), at: { x: 0, y: 64, z: 0 } }))
-  expect(JSON.parse(await response)).toMatchObject({ _tag: 'WorldSnapshot' })
+  const response = nextSnapshot(accepted)
+  accepted.send(joinFrame('unicode-name-accepted', '😀'.repeat(64)))
+  await response
   const rejected = await open(runtime)
   await resume(rejected, 'unicode-name-rejected')
   const close = closed(rejected)
-  rejected.send(JSON.stringify({ _tag: 'PlayerJoin', player: 'unicode-name-rejected', name: '😀'.repeat(65), at: { x: 0, y: 64, z: 0 } }))
+  rejected.send(joinFrame('unicode-name-rejected', '😀'.repeat(65)))
   expect(await close).toBe(1008)
 })
