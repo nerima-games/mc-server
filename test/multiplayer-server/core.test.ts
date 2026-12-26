@@ -14,7 +14,7 @@ import {
 } from '@nerima-games/mx-multiplayer'
 import type { Dimension } from '@nerima-games/mc-worldgen'
 import { brewingState, itemStack, CHEST_CONTAINER_CAPACITY } from '@nerima-games/mc-sim'
-import { AIR_BLOCK_ID, blockIdOf, EncodedBlockStateSchema, itemStackFromUnknown } from '@nerima-games/mc-kernel'
+import { AIR_BLOCK_ID, blockIdOf, EncodedBlockStateSchema, EnchantmentLevel, itemStackFromUnknown } from '@nerima-games/mc-kernel'
 import { Option, Result, Schema } from 'effect'
 import { describe, expect, it } from 'vitest'
 
@@ -1556,8 +1556,8 @@ describe('player-versus-player attacks', () => {
           { player: playerId('bob'), state: { slots: [{ item: 'iron_chestplate', count: 1 }], selectedSlot: 0 } },
         ],
         enchantments: [
-          { player: playerId('alice'), seed: 1, items: [{ slot: 0, item: { item: 'diamond_sword', durability: { current: 1561, max: 1561 }, enchantments: [{ id: 'sharpness', level: 2 }] } }] },
-          { player: playerId('bob'), seed: 1, items: [{ slot: 0, item: { item: 'iron_chestplate', durability: { current: 240, max: 240 }, enchantments: [{ id: 'protection', level: 4 }] } }] },
+          { player: playerId('alice'), seed: 1, items: [{ slot: 0, item: { item: 'diamond_sword', durability: { current: 1561, max: 1561 }, enchantments: [{ id: 'sharpness', level: EnchantmentLevel(2) }] } }] },
+          { player: playerId('bob'), seed: 1, items: [{ slot: 0, item: { item: 'iron_chestplate', durability: { current: 240, max: 240 }, enchantments: [{ id: 'protection', level: EnchantmentLevel(4) }] } }] },
         ],
       },
     })
@@ -1712,7 +1712,7 @@ describe('player-versus-player attacks', () => {
   })
 
   it('keeps the enchantments of a worn weapon in step, spares some wear for Unbreaking and drops them when it breaks', () => {
-    const enchanted = { item: 'diamond_sword', durability: { current: 20, max: 1_561 }, enchantments: [{ id: 'unbreaking', level: 3 }] } as const
+    const enchanted = { item: 'diamond_sword', durability: { current: 20, max: 1_561 }, enchantments: [{ id: 'unbreaking', level: EnchantmentLevel(3) }] } as const
     const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
       metadata: {
         inventories: [

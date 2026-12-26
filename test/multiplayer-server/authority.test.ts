@@ -12,7 +12,7 @@ import {
   type WorldId,
 } from '@nerima-games/mx-multiplayer'
 import {
-  AIR_BLOCK_ID, BlockAxis, blockIdOf, defaultBlockState, CHUNK_SIZE_XZ, DeltaTimeSecs, EncodedBlockStateSchema, type ChunkCoord, EntityHealthPoints, EntityId as KernelEntityId, EntityKind, EntitySerial,
+  AIR_BLOCK_ID, BlockAxis, blockIdOf, defaultBlockState, CHUNK_SIZE_XZ, DeltaTimeSecs, EncodedBlockStateSchema, EnchantmentLevel, type ChunkCoord, EntityHealthPoints, EntityId as KernelEntityId, EntityKind, EntitySerial,
   PositionAxis, SimulationTick, position, itemStackFromUnknown, type Position,
 } from '@nerima-games/mc-kernel'
 import { CHEST_CONTAINER_CAPACITY, DISPENSER_CONTAINER_CAPACITY, HOPPER_CONTAINER_CAPACITY, containerCapacity, DEFAULT_TICK_DURATION, WitherChargeRemainingSecs, WitherHealthPoints } from '@nerima-games/mc-sim'
@@ -342,7 +342,7 @@ describe('multiplayer server authoritative state', () => {
           item: {
             item: 'bow',
             durability: { current: 384, max: 384 },
-            enchantments: [{ id: 'power', level: 1 }],
+            enchantments: [{ id: 'power', level: EnchantmentLevel(1) }],
           },
         }],
       }],
@@ -2065,7 +2065,7 @@ describe('multiplayer server authoritative state', () => {
     const enchantedHelmet = {
       item: 'iron_helmet' as const,
       durability: { current: 80, max: 165 },
-      enchantments: [{ id: 'protection' as const, level: 2 }],
+      enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }],
     }
     const fixture = makeFixture({
       ...state,
@@ -2192,7 +2192,7 @@ describe('multiplayer server authoritative state', () => {
     const enchantedBoots = {
       item: 'iron_boots' as const,
       durability: { current: 195, max: 195 },
-      enchantments: [{ id: 'protection' as const, level: 2 }],
+      enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }],
     }
     const fixture = makeFixture({
       ...state,
@@ -2942,7 +2942,7 @@ describe('multiplayer server authoritative state', () => {
     const enchantedBoots = {
       item: 'iron_boots' as const,
       durability: { current: 195, max: 195 },
-      enchantments: [{ id: 'protection' as const, level: 2 }],
+      enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }],
     }
     const fixture = makeFixture({
       ...state,

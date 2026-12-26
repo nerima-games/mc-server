@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { Result } from 'effect'
+import { EnchantmentLevel } from '@nerima-games/mc-kernel'
 import {
   emptyPlayerStorage,
   itemStack,
@@ -74,7 +75,7 @@ describe('planAnvilOperation', () => {
     const enchantedItem = {
       item: 'iron_boots',
       durability: { current: 190, max: 195 },
-      enchantments: [{ id: 'protection', level: 2 }],
+      enchantments: [{ id: 'protection', level: EnchantmentLevel(2) }],
     } as const
     const plan = successfulPlan(planAnvilOperation({
       item: 'iron_boots',
