@@ -105,7 +105,7 @@ const makeFixture = (
   initialWeather: 'clear' | 'rain' | 'thunder' = 'clear',
   dimension: Dimension = 'overworld',
   options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse'> & Readonly<{
-    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects' | 'enderDragon'>>
+    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'vitals' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects' | 'enderDragon'>>
   }> = {},
 ) => {
   const { metadata, ...serverOptions } = options
@@ -267,7 +267,23 @@ describe('authoritative multiplayer server core', () => {
       _tag: 'WorldSnapshot',
       players: [{ player: 'alice' }, { player: 'bob' }],
     })
-    expect(messages(aliceFrames).at(-1)).toMatchObject({ _tag: 'PlayerJoin', player: 'bob' })
+    expect(messages(aliceFrames).at(-2)).toMatchObject({ _tag: 'PlayerJoin', player: 'bob' })
+  })
+
+  it('sends a rejoining dead player’s health to existing players', () => {
+    const fixture = makeFixture(() => null, 6_000, undefined, 'clear', 'overworld', {
+      metadata: { vitals: [{ player: playerId('bob'), state: { health: 0, hunger: 17, experience: 0 } }] },
+    })
+    fixture.connect('socket-b')
+    expect(fixture.receive('socket-b', join('bob')).accepted).toBe(true)
+    expect(Result.isSuccess(fixture.server.disconnect('socket-b'))).toBe(true)
+    const aliceFrames = fixture.connect('socket-a')
+    fixture.connect('socket-b2')
+    expect(fixture.receive('socket-a', join('alice')).accepted).toBe(true)
+    expect(fixture.receive('socket-b2', join('bob')).accepted).toBe(true)
+    expect(messages(aliceFrames)).toContainEqual(expect.objectContaining({
+      _tag: 'PlayerVitalsDelta', player: 'bob', state: expect.objectContaining({ health: 0 }),
+    }))
   })
 
   it('rejects duplicate ids, pre-join traffic, and identity spoofing', () => {

@@ -5381,6 +5381,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       sendMessage(client, { _tag: 'WorldInfo', world: worldId, seed: options.seed })
       const authoritativeJoin = { ...message, at: authoritativeAt }
       broadcast(authoritativeJoin, clientId)
+      broadcast({ _tag: 'PlayerVitalsDelta', world: worldId, revision, player: message.player, state: vitalsSnapshot(playerVitals) }, clientId)
       sendWither(client, witherSnapshot())
       sendEnderDragon(client, enderDragonSnapshot())
       return { accepted: true, message: authoritativeJoin }
