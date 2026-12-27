@@ -458,6 +458,37 @@ describe('authoritative multiplayer server core', () => {
       expect(vitals?.state.health).toBeLessThan(20)
     })
 
+    it('applies resistance and then consumes absorption once for server lava contact', () => {
+      const terrain = ({ x, y }: { x: number; y: number }) => x === 2 && y === 64 ? 'lava' as const : null
+      const plain = makeFixture(terrain)
+      const protectedPlayer = makeFixture(terrain, 6_000, undefined, undefined, undefined, {
+        metadata: { statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [
+          { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+          { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        ] } }] },
+      })
+      const run = (fixture: typeof plain) => {
+        const frames = fixture.connect('socket-a')
+        fixture.receive('socket-a', join('alice'))
+        expect(fixture.receive('socket-a', {
+          _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+        }).accepted).toBe(true)
+        frames.length = 0
+        fixture.tick(1_000)
+        return messages(frames)
+      }
+      const plainMessages = run(plain)
+      const protectedMessages = run(protectedPlayer)
+      const plainVitals = plainMessages.find((message) => message._tag === 'PlayerVitalsDelta')
+      const protectedVitals = protectedMessages.find((message) => message._tag === 'PlayerVitalsDelta')
+      const protectedEffects = protectedMessages.filter((message) => message._tag === 'PlayerStatusEffectsDelta').at(-1)
+      expect(plainVitals?._tag).toBe('PlayerVitalsDelta')
+      if (plainVitals?._tag !== 'PlayerVitalsDelta' || protectedVitals?._tag !== 'PlayerVitalsDelta' || protectedEffects?._tag !== 'PlayerStatusEffectsDelta') throw new Error('missing contact deltas')
+      const reducedDamage = (20 - plainVitals.state.health) * 0.8
+      expect(protectedEffects.state.absorptionHealthPoints).toBeCloseTo(Math.max(0, 4 - reducedDamage))
+      expect(protectedVitals.state.health).toBeCloseTo(20 - Math.max(0, reducedDamage - 4))
+    })
+
     it('prevents lava damage while fire resistance is active and resumes it after expiry', () => {
       const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null, 6_000, undefined, undefined, undefined, {
         metadata: { statusEffects: [{ player: playerId('alice'), state: { effects: [
