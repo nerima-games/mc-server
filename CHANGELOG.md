@@ -1,5 +1,13 @@
 # @nerima-games/mc-server
 
+## 0.5.1
+
+### Patch Changes
+
+- Broadcast player vitals when a player joins.
+
+- Authenticate and bound sleep request tracking.
+
 ## 0.5.0
 
 ### Minor Changes
