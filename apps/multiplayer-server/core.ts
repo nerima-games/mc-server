@@ -6136,19 +6136,33 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         let previous = 0
         for (const boundary of boundaries) {
           const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
-          const advanced = Result.getOrThrow(tickStatusEffects(current, DeltaTimeSecs(boundary - previous)))
+          const elapsed = DeltaTimeSecs(boundary - previous)
+          const advanced = Result.getOrThrow(tickStatusEffects(current, elapsed))
           previous = boundary
           if (health > 0) {
+            const poison = current.effects.find((effect) => effect.type === 'poison')
+            const protectionExpires = current.effects.some((effect) =>
+              (effect.type === 'absorption' || effect.type === 'resistance') && effect.remainingSecs <= elapsed)
+            const poisonClock = poison === undefined || !protectionExpires || advanced.poisonPulses === 0
+              ? undefined
+              : Result.getOrThrow(tickStatusEffects({ effects: [{
+                  type: 'poison', remainingSecs: Number.MAX_VALUE, pulseClockSecs: poison.pulseClockSecs, amplifier: poison.amplifier,
+                }] }, elapsed)).state.effects[0]?.pulseClockSecs
+            const endPulse = poisonClock === 0 ? 1 : 0
             const multiplier = statusEffectModifiers(validated).damageTakenMultiplier
-            const damage = multiplier === 0 ? 0 : advanced.poisonPulses * POISON_DAMAGE_POINTS * multiplier
+            const damage = multiplier === 0 ? 0 : (advanced.poisonPulses - endPulse) * POISON_DAMAGE_POINTS * multiplier
             const absorbed = absorbStatusEffectDamage(validated, damage)
-            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, Math.max(
-              POISON_MINIMUM_HEALTH_POINTS,
-              health - absorbed.damage + advanced.regenerationPulses * REGENERATION_HEAL_POINTS,
-            ))
             current = advanced.state.effects.some((effect) => effect.type === 'absorption') && absorbed.state.absorptionHealthPoints !== undefined
               ? { ...advanced.state, absorptionHealthPoints: absorbed.state.absorptionHealthPoints }
               : advanced.state
+            const afterBoundary = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
+            const endDamage = endPulse * POISON_DAMAGE_POINTS * statusEffectModifiers(afterBoundary).damageTakenMultiplier
+            const finalAbsorbed = absorbStatusEffectDamage(afterBoundary, endDamage)
+            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, Math.max(
+              POISON_MINIMUM_HEALTH_POINTS,
+              health - absorbed.damage - finalAbsorbed.damage + advanced.regenerationPulses * REGENERATION_HEAL_POINTS,
+            ))
+            current = finalAbsorbed.state
           } else {
             current = advanced.state
           }
