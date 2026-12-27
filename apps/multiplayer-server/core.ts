@@ -3246,6 +3246,16 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const displacement = enderPearlDisplacement(direction.x, direction.y, direction.z, hitDistance)
         if (displacement === undefined) return { accepted: false, reason: 'invalid-command' }
 
+        const currentEffects = statusEffects.get(message.player) ?? emptyStatusEffectState()
+        const validatedEffects = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(currentEffects))
+        const absorbed = absorbStatusEffectDamage(validatedEffects, ENDER_PEARL_DAMAGE * statusEffectModifiers(validatedEffects).damageTakenMultiplier)
+        const effectsChanged = currentEffects.absorptionHealthPoints !== absorbed.state.absorptionHealthPoints
+        const effectsRevision = revisionAfter(1)
+        if (Result.isFailure(effectsRevision)) return { accepted: false, reason: 'invalid-command', failure: effectsRevision.failure }
+        const effectFrames = Result.all(!effectsChanged ? [] : [Result.flatMap(statusEffectsToWire(absorbed.state), (state) => encodeBrewing({
+          _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player: message.player, state,
+        }))])
+        if (Result.isFailure(effectFrames)) return { accepted: false, reason: 'invalid-command', failure: effectFrames.failure }
         const landed = writePositions([{
           _tag: 'player',
           presence: actor,
@@ -3257,11 +3267,13 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           ? null
           : { ...selected, count: selected.count - 1 }
         const wasAlive = playerVitals.health > 0
-        playerVitals.health = Math.max(0, playerVitals.health - ENDER_PEARL_DAMAGE)
+        if (effectsChanged) statusEffects.set(message.player, absorbed.state)
+        playerVitals.health = Math.max(0, playerVitals.health - absorbed.damage)
         const died = wasAlive && playerVitals.health <= 0
 
         return {
           accepted: true,
+          frames: effectFrames.success,
           deltas: (nextRevision) => [
             ...applyPlayerDeaths(died ? [message.player] : [], nextRevision),
             ...(died ? [] : [{
@@ -6303,6 +6315,17 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
     }
 
+    const protectedTickDamage = (player: PlayerId, damage: number, changed: Set<PlayerId>): number => {
+      const current = statusEffects.get(player) ?? emptyStatusEffectState()
+      const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
+      const absorbed = absorbStatusEffectDamage(validated, damage * statusEffectModifiers(validated).damageTakenMultiplier)
+      if (current.absorptionHealthPoints !== absorbed.state.absorptionHealthPoints) {
+        statusEffects.set(player, absorbed.state)
+        changed.add(player)
+      }
+      return absorbed.damage
+    }
+
     // Recoveries, arrows, primed TNT, and living mobs change on every step and later ones read earlier ones' effects,
     // so this step checks its single revision advance before it changes anything, and undoes its changes when a
     // block read or explosion plan fails part-way.
@@ -6325,16 +6348,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const damagedPlayers = new Set<PlayerId>()
         const deadPlayers = new Set<PlayerId>()
         const absorptionChanged = new Set<PlayerId>()
-        const damageAfterEffects = (player: PlayerId, damage: number): number => {
-          const current = statusEffects.get(player) ?? emptyStatusEffectState()
-          const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
-          const absorbed = absorbStatusEffectDamage(validated, damage * statusEffectModifiers(validated).damageTakenMultiplier)
-          if (current.absorptionHealthPoints !== absorbed.state.absorptionHealthPoints) {
-            statusEffects.set(player, absorbed.state)
-            absorptionChanged.add(player)
-          }
-          return absorbed.damage
-        }
         let worldChanged = false
         const movingMobs: MovingMob[] = []
         for (const [key, recovery] of eyeOfEnderRecoveries) {
@@ -6410,7 +6423,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           for (const position of plan.destroyedBlocks) stepUndo.destroyBlock(position)
           for (const { player, playerVitals, amount } of damageSteps) {
             const wasAlive = playerVitals.health > 0
-            playerVitals.health = Math.max(0, playerVitals.health - damageAfterEffects(player, amount))
+            playerVitals.health = Math.max(0, playerVitals.health - protectedTickDamage(player, amount, absorptionChanged))
             damagedPlayers.add(player)
             if (wasAlive && playerVitals.health <= 0) deadPlayers.add(player)
           }
@@ -6526,7 +6539,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
                 const playerVitals = vitals.get(playerHit.player)
                 if (playerVitals !== undefined) {
                   const wasAlive = playerVitals.health > 0
-                  playerVitals.health = Math.max(0, playerVitals.health - damageAfterEffects(playerHit.player, entity.damage))
+                  playerVitals.health = Math.max(0, playerVitals.health - protectedTickDamage(playerHit.player, entity.damage, absorptionChanged))
                   damagedPlayers.add(playerHit.player)
                   if (wasAlive && playerVitals.health <= 0) deadPlayers.add(playerHit.player)
                 }
@@ -6745,7 +6758,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           if (target !== undefined && playerVitals !== undefined) {
             for (const damage of attackDamages) {
               const wasAlive = playerVitals.health > 0
-              playerVitals.health = Math.max(0, playerVitals.health - damageAfterEffects(target.player, damage))
+              playerVitals.health = Math.max(0, playerVitals.health - protectedTickDamage(target.player, damage, absorptionChanged))
               damagedPlayers.add(target.player)
               if (wasAlive && playerVitals.health <= 0) deadPlayers.add(target.player)
             }
@@ -6832,6 +6845,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         let advanced = witherState
         const damagedPlayers = new Set<PlayerId>()
         const deadPlayers = new Set<PlayerId>()
+        const absorptionChanged = new Set<PlayerId>()
         let worldChanged = false
         // Melee and explosions advance the revision once for this whole step, so that advance is checked before the
         // first of them is applied. A later explosion's block read can still fail after melee or an earlier explosion
@@ -6923,7 +6937,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             const playerVitals = vitals.get(targetEntry[0])
             if (playerVitals !== undefined) {
               const wasAlive = playerVitals.health > 0
-              playerVitals.health = Math.max(0, playerVitals.health - advanceResult.success.meleeDamage)
+              playerVitals.health = Math.max(0, playerVitals.health - protectedTickDamage(targetEntry[0], advanceResult.success.meleeDamage, absorptionChanged))
               damagedPlayers.add(targetEntry[0])
               if (wasAlive && playerVitals.health <= 0) deadPlayers.add(targetEntry[0])
             }
@@ -6969,18 +6983,26 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             }
             for (const { player, playerVitals, amount } of damageSteps) {
               const wasAlive = playerVitals.health > 0
-              playerVitals.health = Math.max(0, playerVitals.health - amount)
+              playerVitals.health = Math.max(0, playerVitals.health - protectedTickDamage(player, amount, absorptionChanged))
               damagedPlayers.add(player)
               if (wasAlive && playerVitals.health <= 0) deadPlayers.add(player)
             }
           }
         }
+        const effectsRevision = revisionAfter(1)
+        if (Result.isFailure(effectsRevision) && absorptionChanged.size > 0) return failWitherStep(effectsRevision.failure)
+        const effectFrames = Result.all([...absorptionChanged].flatMap((player) => Result.isFailure(effectsRevision) ? [] : [Result.flatMap(
+          statusEffectsToWire(statusEffects.get(player) ?? emptyStatusEffectState()),
+          (state) => encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player, state }),
+        )]))
+        if (Result.isFailure(effectFrames)) return failWitherStep(effectFrames.failure)
         const blockCommit = stepUndo.commit()
         if (Result.isFailure(blockCommit)) return failWitherStep(blockCommit.failure)
         if (worldChanged || damagedPlayers.size > 0) {
           // revisionAfter(1) succeeded before the first melee or explosion, and nothing in this step advanced since.
           Result.getOrThrow(advanceRevision())
           stateChanged = true
+          for (const frame of effectFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
           const deathDeltas = applyPlayerDeaths([...deadPlayers], revision)
           if (worldChanged) worldSnapshotRequired = true
           postPersistenceDeltas.push(...deathDeltas)
@@ -7018,6 +7040,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       // The dragon's step and the damage it deals are planned first, then their revision advances are checked, so a
       // step that cannot advance changes neither the dragon nor any player.
       const plannedHealth = new Map<PlayerId, number>()
+      const plannedEffects = new Map<PlayerId, StatusEffectState>()
       const damageSteps = dragonEvents.flatMap((event) => {
         if (event._tag !== 'PlayerDamaged') return []
         const damaged = [...players].flatMap(([player, presence]) => {
@@ -7030,9 +7053,14 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           if (playerVitals === undefined) return []
           const health = plannedHealth.get(player) ?? playerVitals.health
           if (health <= 0) return []
-          const nextHealth = Math.max(0, health - event.amount)
+          const currentEffects = plannedEffects.get(player) ?? statusEffects.get(player) ?? emptyStatusEffectState()
+          const validatedEffects = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(currentEffects))
+          const absorbed = absorbStatusEffectDamage(validatedEffects, event.amount * statusEffectModifiers(validatedEffects).damageTakenMultiplier)
+          const effectsChanged = currentEffects.absorptionHealthPoints !== absorbed.state.absorptionHealthPoints
+          if (effectsChanged) plannedEffects.set(player, absorbed.state)
+          const nextHealth = Math.max(0, health - absorbed.damage)
           plannedHealth.set(player, nextHealth)
-          return [{ player, playerVitals, health: nextHealth, died: nextHealth <= 0 }] as const
+          return [{ player, playerVitals, health: nextHealth, died: nextHealth <= 0, effects: effectsChanged ? absorbed.state : undefined }] as const
         })
         return damaged.length === 0 ? [] : [damaged]
       })
@@ -7040,6 +7068,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (Result.isFailure(nextEnderDragonRevision)) return failStep(nextEnderDragonRevision.failure)
       const reserved = revisionAfter(damageSteps.length)
       if (Result.isFailure(reserved)) return failStep(reserved.failure)
+      const dragonEffectFrames = Result.all(damageSteps.map((damaged, index) => Result.flatMap(revisionAfter(index + 1), (nextRevision) => Result.all(damaged.flatMap(({ player, effects }) => effects === undefined ? [] : [Result.flatMap(
+        statusEffectsToWire(effects), (state) => encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: nextRevision, player, state }),
+      )]))))
+      if (Result.isFailure(dragonEffectFrames)) return failStep(dragonEffectFrames.failure)
       if (dragonChanged) {
         if (!sameDragonApartFromTimer(enderDragonState, advancedDragon)) enderDragonCommandFloor = nextEnderDragonRevision.success
         enderDragonState = advancedDragon
@@ -7048,11 +7080,15 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const dragonMessage = enderDragonSnapshot()
         postPersistenceSends.push(() => broadcastEnderDragon(dragonMessage))
       }
-      for (const damaged of damageSteps) {
-        for (const { playerVitals, health } of damaged) playerVitals.health = health
+      for (const [index, damaged] of damageSteps.entries()) {
+        for (const { player, playerVitals, health, effects } of damaged) {
+          playerVitals.health = health
+          if (effects !== undefined) statusEffects.set(player, effects)
+        }
         // revisionAfter(damageSteps.length) succeeded above, and each damage step advances the revision once.
         Result.getOrThrow(advanceRevision())
         stateChanged = true
+        for (const frame of dragonEffectFrames.success[index] ?? []) postPersistenceSends.push(() => broadcastFrame(frame))
         postPersistenceDeltas.push(...applyPlayerDeaths(damaged.filter((entry) => entry.died).map((entry) => entry.player), revision))
         for (const { player } of damaged) {
           const presence = players.get(player)
