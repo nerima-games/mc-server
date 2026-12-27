@@ -3277,7 +3277,7 @@ describe('multiplayer server authoritative state', () => {
       vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 0, experience: 0 } }],
       statusEffects: [{ player: playerId('alice'), state: { effects: [
         { type: 'poison', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
-        { type: 'resistance', remainingSecs: 1.25, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'resistance', remainingSecs: 1.5, pulseClockSecs: 0, amplifier: 0 },
       ] } }],
     })
     expect(Result.isSuccess(fixture.server.tick(2_500))).toBe(true)
