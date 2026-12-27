@@ -5893,8 +5893,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     let stateChanged = false
     let worldSnapshotRequired = false
     const postPersistenceSends: Array<() => void> = []
+    const orderedDeltaSends: Array<() => void> = []
     const queueDelta = (...deltas: ReadonlyArray<AuthoritativeDelta>): void => {
-      for (const delta of deltas) postPersistenceSends.push(() => broadcast(delta))
+      for (const delta of deltas) orderedDeltaSends.push(() => broadcast(delta))
     }
     const changedFurnaces: MutableFurnaceState[] = []
     // The time delta carries the revision after the furnace step, so the time step leaves it pending until then, or
@@ -5909,6 +5910,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       pushTimeDelta()
       if (stateChanged) notifyStateChanged()
       for (const send of postPersistenceSends) send()
+      for (const send of orderedDeltaSends) send()
       if (worldSnapshotRequired) broadcast(snapshot())
     }
     // A failing step is left wholly unapplied: it checks its revision advance and its fallible reads before it changes
@@ -6193,7 +6195,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
         for (const commit of brewingCommits) commit()
         stateChanged = true
-        for (const frame of frames.success) postPersistenceSends.push(() => broadcastFrame(frame))
+        for (const frame of frames.success) orderedDeltaSends.push(() => broadcastFrame(frame))
         for (const player of changedVitals) {
           const presence = players.get(player)
           if (presence !== undefined) queueDelta({
@@ -6268,7 +6270,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       simulationElapsedSecs = nextSimulationElapsedSecs
       if (damagedPlayers.size > 0) {
         stateChanged = true
-        for (const frame of contactFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
+        for (const frame of contactFrames.success) orderedDeltaSends.push(() => broadcastFrame(frame))
         queueDelta(...applyPlayerDeaths([...deadPlayers], revision))
         for (const player of damagedPlayers) {
           const presence = players.get(player)
@@ -6802,7 +6804,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const onlyMoved = damagedPlayers.size === 0 && movedEntities.every((delta) => delta._tag === 'EntityUpdateDelta')
           Result.getOrThrow(advanceRevision(onlyMoved ? 'progress' : 'state'))
           stateChanged = true
-          for (const frame of effectFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
+          for (const frame of effectFrames.success) orderedDeltaSends.push(() => broadcastFrame(frame))
           queueDelta(...movedEntities.map((delta) => ({ ...delta, revision })))
           queueDelta(...applyPlayerDeaths([...deadPlayers], revision))
           if (worldChanged) worldSnapshotRequired = true
@@ -7024,7 +7026,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           // revisionAfter(1) succeeded before the first melee or explosion, and nothing in this step advanced since.
           Result.getOrThrow(advanceRevision())
           stateChanged = true
-          for (const frame of effectFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
+          for (const frame of effectFrames.success) orderedDeltaSends.push(() => broadcastFrame(frame))
           const deathDeltas = applyPlayerDeaths([...deadPlayers], revision)
           if (worldChanged) worldSnapshotRequired = true
           queueDelta(...deathDeltas)
@@ -7110,7 +7112,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         // revisionAfter(damageSteps.length) succeeded above, and each damage step advances the revision once.
         Result.getOrThrow(advanceRevision())
         stateChanged = true
-        for (const frame of dragonEffectFrames.success[index] ?? []) postPersistenceSends.push(() => broadcastFrame(frame))
+        for (const frame of dragonEffectFrames.success[index] ?? []) orderedDeltaSends.push(() => broadcastFrame(frame))
         queueDelta(...applyPlayerDeaths(damaged.filter((entry) => entry.died).map((entry) => entry.player), revision))
         for (const { player } of damaged) {
           const presence = players.get(player)
