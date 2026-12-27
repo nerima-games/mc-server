@@ -23,7 +23,7 @@ import {
   type SurvivalSleepValidationInput,
   type SurvivalSnapshot,
 } from '@nerima-games/mx-multiplayer'
-import { Brand, Result } from 'effect'
+import { Brand, Option, Result } from 'effect'
 
 import { parseWireJson } from './parse-wire-json.js'
 
@@ -370,13 +370,20 @@ export class SleepAuthority {
   }
 
   execute(command: SleepCommand, context: SleepIntentContext): SleepCommandResult {
-    const key = `${command.session}\u0000${command.requestId}`
     const { revision } = this.#state.snapshot
+    if (command.requestId.length === 0 || command.session.length === 0) return { accepted: false, requestId: command.requestId, revision, reason: 'invalid-command' }
+    const actor = this.#state.snapshot.actors.find((candidate) => candidate.player === command.actor)
+    if (actor === undefined) return { accepted: false, requestId: command.requestId, revision, reason: 'unauthorized-actor' }
+    if (actor.session !== command.session) return { accepted: false, requestId: command.requestId, revision, reason: 'session-mismatch' }
+    const key = `${command.session}\u0000${command.requestId}`
     if (this.#requests.has(key)) {
       return { accepted: false, requestId: command.requestId, revision, reason: 'duplicate-request' }
     }
     this.#requests.add(key)
-    const decision = this.#decide(command, context)
+    if (this.#requests.size > 1_024) {
+      this.#requests.delete(Option.getOrThrow(Option.fromNullishOr(this.#requests.values().next().value)))
+    }
+    const decision = this.#decide(command, actor, context)
     if (!decision.accepted) return { accepted: false, requestId: command.requestId, revision, reason: decision.reason }
     this.#commit(decision)
     return { accepted: true, requestId: command.requestId, revision: this.#state.snapshot.revision, events: decision.events }
@@ -449,13 +456,9 @@ export class SleepAuthority {
     }
   }
 
-  #decide(command: SleepCommand, context: SleepIntentContext): SleepDecision {
+  #decide(command: SleepCommand, actor: SurvivalActorState, context: SleepIntentContext): SleepDecision {
     const { snapshot } = this.#state
-    if (command.requestId.length === 0 || command.session.length === 0) return { accepted: false, reason: 'invalid-command' }
     if (command.expectedRevision !== snapshot.revision) return { accepted: false, reason: 'stale-revision' }
-    const actor = snapshot.actors.find((candidate) => candidate.player === command.actor)
-    if (actor === undefined) return { accepted: false, reason: 'unauthorized-actor' }
-    if (actor.session !== command.session) return { accepted: false, reason: 'session-mismatch' }
     return command._tag === 'LeaveSleep'
       ? this.#leave(command, actor, context)
       : this.#enter(command, actor)
