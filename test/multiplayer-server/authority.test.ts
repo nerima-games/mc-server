@@ -3271,6 +3271,19 @@ describe('multiplayer server authoritative state', () => {
     expect(saved?.statusEffects?.find((entry) => entry.player === 'alice')?.state.absorptionHealthPoints).toBe(3)
   })
 
+  it('applies regeneration before a simultaneous poison pulse', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 1, hunger: 10, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [
+        { type: 'poison', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'regeneration', remainingSecs: 30, pulseClockSecs: 0, amplifier: 1 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(1_250))).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(1)
+  })
+
   it('does not raise health below the poison floor while another effect ticks', () => {
     const fixture = makeFixture({
       ...initialState(),
@@ -3322,6 +3335,63 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(15)
     expect(fixture.persisted.at(-1)?.statusEffects?.[0]?.state.absorptionHealthPoints).toBe(3)
     expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({ _tag: 'PlayerStatusEffectsDelta', state: expect.objectContaining({ absorptionHealthPoints: 3 }) }))
+  })
+
+  it('reports starvation death after absorption is exhausted', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 1, hunger: 0, experience: 7 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 1, effects: [
+        { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    }, undefined, 'hard')
+    fixture.sent.length = 0
+    expect(Result.isSuccess(fixture.server.tick(8_000))).toBe(true)
+    const output = messages(fixture.sent)
+    expect(output).toContainEqual(expect.objectContaining({ _tag: 'PlayerVitalsDelta', player: 'alice', state: expect.objectContaining({ health: 0 }) }))
+    expect(output.filter((message) => message._tag === 'EntitySpawnDelta')).toHaveLength(2)
+    expect(output).toContainEqual(expect.objectContaining({ _tag: 'PlayerInventoryDelta', state: expect.objectContaining({ slots: [null, null, null] }) }))
+    expect(fixture.persisted.at(-1)?.statusEffects?.[0]?.state.absorptionHealthPoints).toBe(0)
+  })
+
+  it('applies resistance and absorption to a distant wither skull explosion', () => {
+    const run = (resistance: boolean, absorption: boolean): number => {
+      const absorptionEffect: { type: 'absorption'; remainingSecs: number; pulseClockSecs: number; amplifier: number } = { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 }
+      const fixture = makeFixture({
+        ...initialState(),
+        vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 10, experience: 0 } }],
+        statusEffects: resistance ? [{ player: playerId('alice'), state: { ...(absorption ? { absorptionHealthPoints: 1 } : {}), effects: [
+          ...(absorption ? [absorptionEffect] : []),
+          { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 3 },
+        ] } }] : [],
+        wither: {
+          nextWitherId: 1, nextSkullId: 0, skulls: [],
+          withers: [{
+            id: 'wither-1', dimension: 'world-1',
+            snapshot: { kind: 'wither', version: 1, state: {
+              phase: 'airborne', healthPoints: WitherHealthPoints(300), chargeRemainingSecs: WitherChargeRemainingSecs(0),
+              feetPosition: { x: PositionAxis(8), y: PositionAxis(64), z: PositionAxis(0) }, velocity: stillVelocity,
+            } },
+            rangedCooldownSecs: 0, meleeCooldownSecs: 100, shotsFired: 0,
+          }],
+        },
+      })
+      for (let tick = 0; tick < 30; tick += 1) {
+        expect(Result.isSuccess(fixture.server.tick(100))).toBe(true)
+        const saved = fixture.persisted.at(-1)
+        const health = saved?.vitals.find((entry) => entry.player === 'alice')?.state.health
+        if (health !== undefined && (health < 20 || (absorption && saved?.statusEffects?.[0]?.state.absorptionHealthPoints !== 1))) {
+          expect(saved?.wither?.withers[0]?.shotsFired).toBeGreaterThan(0)
+          return health
+        }
+      }
+      throw new Error('wither skull did not damage the player')
+    }
+    const plain = run(false, false)
+    const resisted = run(true, false)
+    const absorbed = run(true, true)
+    expect(resisted).toBeGreaterThan(plain)
+    expect(absorbed).toBeCloseTo(resisted + 1)
   })
 
   it('applies resistance and absorption to ender pearl damage', () => {

@@ -6174,8 +6174,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             const afterBoundary = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
             const endDamage = endPulse * POISON_DAMAGE_POINTS * statusEffectModifiers(afterBoundary).damageTakenMultiplier
             const finalAbsorbed = absorbStatusEffectDamage(afterBoundary, endDamage)
+            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, health + advanced.regenerationPulses * REGENERATION_HEAL_POINTS)
             const poisonDamage = Math.min(Math.max(0, health - POISON_MINIMUM_HEALTH_POINTS), absorbed.damage + finalAbsorbed.damage)
-            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, health - poisonDamage + advanced.regenerationPulses * REGENERATION_HEAL_POINTS)
+            health -= poisonDamage
             current = finalAbsorbed.state
           } else {
             current = advanced.state
