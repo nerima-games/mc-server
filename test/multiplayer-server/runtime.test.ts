@@ -533,17 +533,22 @@ describe('multiplayer WebSocket runtime', () => {
   })
 
   it('reads the sloped river banks in the host terrain', () => {
-    const terrain = makeTerrainReader(generatedChunkSource(valueOf(NoiseSeed.result(20260728))), makeMultiplayerServerCoreParts())
+    const seed = valueOf(NoiseSeed.result(20260728))
+    const terrain = makeTerrainReader(generatedChunkSource(seed, { decorate: false }), makeMultiplayerServerCoreParts())
+    const decorated = makeTerrainReader(generatedChunkSource(seed), makeMultiplayerServerCoreParts())
     const rises: Array<number> = []
     const waterY = 62
     for (let x = 32 * 16; x < 35 * 16; x += 1) {
       for (let z = -10 * 16; z < -7 * 16; z += 1) {
         if (valueOf(terrain.blockAt({ x, y: waterY, z })) === 'water') continue
         const besideWater = ([[-1, 0], [1, 0], [0, -1], [0, 1]] as const).some(([dx, dz]) =>
-          valueOf(terrain.blockAt({ x: x + dx, y: waterY, z: z + dz })) === 'water')
+          Math.floor((x + dx) / 16) === Math.floor(x / 16)
+          && Math.floor((z + dz) / 16) === Math.floor(z / 16)
+          && valueOf(terrain.blockAt({ x: x + dx, y: waterY, z: z + dz })) === 'water')
         if (!besideWater) continue
         let y = 255
         while (y > 0 && valueOf(terrain.blockAt({ x, y, z })) === null) y -= 1
+        expect(valueOf(decorated.blockAt({ x, y, z }))).toBe(valueOf(terrain.blockAt({ x, y, z })))
         rises.push(y - waterY)
       }
     }
