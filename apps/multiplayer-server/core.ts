@@ -7092,7 +7092,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (Result.isFailure(reserved)) return failStep(reserved.failure)
       const dragonEffectFrames = Result.all(damageSteps.map((damaged, index) => Result.flatMap(revisionAfter(index + 1), (nextRevision) => Result.all(damaged.flatMap(({ player, effects }) => effects === undefined ? [] : [Result.flatMap(
         statusEffectsToWire(effects), (state) => encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: nextRevision, player, state }),
-      )]))))
+      )])))))
       if (Result.isFailure(dragonEffectFrames)) return failStep(dragonEffectFrames.failure)
       if (dragonChanged) {
         if (!sameDragonApartFromTimer(enderDragonState, advancedDragon)) enderDragonCommandFloor = nextEnderDragonRevision.success
