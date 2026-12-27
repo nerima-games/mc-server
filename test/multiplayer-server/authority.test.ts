@@ -3285,6 +3285,22 @@ describe('multiplayer server authoritative state', () => {
     expect(health).toBeCloseTo(18.2)
   })
 
+  it('does not consume absorption when resistance blocks poison completely', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 0, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [
+        { type: 'absorption', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'poison', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'resistance', remainingSecs: 5, pulseClockSecs: 0, amplifier: 4 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(1_250))).toBe(true)
+    const saved = fixture.persisted.at(-1)
+    expect(saved?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(20)
+    expect(saved?.statusEffects?.find((entry) => entry.player === 'alice')?.state.absorptionHealthPoints).toBe(4)
+  })
+
   it('does not add poison ticks after the effect expires during a long tick', () => {
     const fixture = makeFixture({
       ...initialState(),
