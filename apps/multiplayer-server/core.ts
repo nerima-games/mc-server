@@ -6188,7 +6188,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           changedEffects.set(player, current)
         }
         if (playerVitals !== undefined && playerVitals.health > 0 && health !== playerVitals.health) {
-          timersOnly = false
           brewingCommits.push(() => { playerVitals.health = health })
           changedVitals.add(player)
         }
