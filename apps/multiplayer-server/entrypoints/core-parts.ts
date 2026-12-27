@@ -1,9 +1,12 @@
-import { DeltaTimeSecs, type ChunkCoord } from '@nerima-games/mc-kernel'
+import { DeltaTimeSecs, WorldIdSchema, type ChunkCoord } from '@nerima-games/mc-kernel'
 import { ChunkCapacity, makeChunkStore, type ChunkStoreApi, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
 import {
   makeInMemoryVitals,
   openChunkWindow,
   makeSurvivalHungerRuntime,
+  makeReplicatedSurvivalHungerRuntime,
+  vitalsOwnerRegistration,
+  ValidatedStatusEffectStateSchema,
   SPAWN_PLAYER_VITALS,
   SURVIVAL_HUNGER_STATE_VERSION,
   type SurvivalHungerError,
@@ -11,8 +14,8 @@ import {
   type SurvivalHungerState,
   type ChunkWindow,
 } from '@nerima-games/mx-gameplay'
-import { makeContainerStorageService, makeHopperService, WorldCommitCoordinator, ContainerStorageService, CONTAINER_STORAGE_REPLICATED_OWNER_ID } from '@nerima-games/mc-sim'
-import { Effect, Result } from 'effect'
+import { makeContainerStorageService, makeHopperService, makeWorldCommitCoordinator, ReplicatedOwnerIdSchema, WorldCommitCoordinator, ContainerStorageService, CONTAINER_STORAGE_REPLICATED_OWNER_ID } from '@nerima-games/mc-sim'
+import { Effect, Result, Schema } from 'effect'
 
 import type { MultiplayerServerCoreParts } from '../core.js'
 import { commitBlockBatch, commitCoordinatorRequest, makeServerWorldWrite } from '../world-write-port.js'
@@ -111,7 +114,23 @@ export const makeMultiplayerServerCoreParts = (): MultiplayerServerCoreParts => 
     eat: (state, foodPoints, saturationModifier) =>
       Result.map(stepHunger(state, (runtime) => runtime.eat(foodPoints, saturationModifier)), (step) => step.state),
     respawn: (state) => Result.map(stepHunger(state, (runtime) => runtime.respawn), (step) => step.state),
-    tick: (state, elapsed) => Result.map(stepHunger(state, (runtime) => runtime.tick(elapsed)), (step) => ({ state: step.state, died: step.value.died })),
+    tick: (state, elapsed, effects) => !effects.effects.some((effect) => effect.type === 'absorption') || effects.absorptionHealthPoints === 0
+      ? Result.map(stepHunger(state, (runtime) => runtime.tick(elapsed)), (step) => ({ state: step.state, effects, died: step.value.died }))
+      : Effect.runSync(Effect.result(Effect.gen(function* () {
+      const world = yield* Schema.decodeUnknownEffect(WorldIdSchema)('hunger-tick')
+      const vitalsId = yield* Schema.decodeUnknownEffect(ReplicatedOwnerIdSchema)('vitals')
+      const effectsId = yield* Schema.decodeUnknownEffect(ReplicatedOwnerIdSchema)('effects')
+      const validatedEffects = yield* Schema.decodeUnknownEffect(ValidatedStatusEffectStateSchema)(effects)
+      const coordinator = yield* makeWorldCommitCoordinator({ world, owners: [
+        vitalsOwnerRegistration(vitalsId, { vitals: state.vitals }),
+        { ownerId: effectsId, schema: ValidatedStatusEffectStateSchema, initialState: validatedEffects },
+      ] })
+      const runtime = yield* makeReplicatedSurvivalHungerRuntime(coordinator, vitalsId, state.difficulty, effectsId)
+      const result = yield* runtime.tick(elapsed)
+      const next = yield* runtime.snapshot
+      const nextEffects = yield* coordinator.snapshot(effectsId, ValidatedStatusEffectStateSchema)
+      return { state: next, effects: nextEffects.state, died: result.died }
+      }))),
   },
   openChunkStore: (source) => {
     const store = Effect.runSync(makeChunkStore(source, CHUNK_STORE_CAPACITY))

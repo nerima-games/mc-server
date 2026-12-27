@@ -3271,6 +3271,120 @@ describe('multiplayer server authoritative state', () => {
     expect(saved?.statusEffects?.find((entry) => entry.player === 'alice')?.state.absorptionHealthPoints).toBe(3)
   })
 
+  it('does not raise health below the poison floor while another effect ticks', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 0.2, hunger: 10, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [
+        { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'poison', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(1_250))).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBeCloseTo(0.2)
+  })
+
+  it('allows cactus damage to kill a player with resistance', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 10, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [
+        { type: 'resistance', remainingSecs: 300, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    }, { x: 1.700000000001, y: 64, z: 0 }, 'normal', { chunkSource: terrainFrom(({ x, y }) => x === 2 && y === 64 ? 'cactus' : null) })
+    for (let tick = 0; tick < 80; tick += 1) expect(Result.isSuccess(fixture.server.tick(250))).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(0)
+  })
+
+  it('accepts a command based on the revision before poison consumes absorption', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 10, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [
+        { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'poison', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(1_250))).toBe(true)
+    expect(fixture.persisted.at(-1)?.statusEffects?.[0]?.state.absorptionHealthPoints).toBe(3)
+    expect(fixture.receiveDamage({ _tag: 'PlayerDamageCommand', commandId: 'after-poison', player: 'alice', world: 'world-1', expectedRevision: 4, amount: 1 }).accepted).toBe(true)
+  })
+
+  it('spends absorption before health when the player starves', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 15, hunger: 0, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [
+        { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(4_000))).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(15)
+    expect(fixture.persisted.at(-1)?.statusEffects?.[0]?.state.absorptionHealthPoints).toBe(3)
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({ _tag: 'PlayerStatusEffectsDelta', state: expect.objectContaining({ absorptionHealthPoints: 3 }) }))
+  })
+
+  it('applies resistance and absorption to ender pearl damage', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{ player: playerId('alice'), state: { selectedSlot: 0, slots: [{ item: 'ender_pearl', count: 1 }] } }],
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 10, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 1, effects: [
+        { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(fixture.receive({ _tag: 'EnderPearlCommand', commandId: commandId('protected-pearl'), player: playerId('alice'), world: worldId('world-1'), expectedRevision: 4 }).accepted).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals[0]?.state.health).toBeCloseTo(17)
+    expect(fixture.persisted.at(-1)?.statusEffects?.[0]?.state.absorptionHealthPoints).toBe(0)
+  })
+
+  it.each([
+    ['arrow', { _tag: 'arrow', entityId: entityId('protected-arrow'), at: { x: 0, y: 65, z: -1 }, velocity: { x: 0, y: 0, z: 30 }, damage: 2, owner: null, ageTicks: 0 }, 40, 2],
+    ['zombie', { _tag: 'living', entityId: entityId('protected-zombie'), entityType: 'zombie', at: { x: 1, y: 64, z: 0 }, health: 20, maxHealth: 20 }, 1_000, 3],
+  ] satisfies ReadonlyArray<readonly [string, NonNullable<MultiplayerServerState['entities']>[number], number, number]>)('applies resistance and absorption to %s damage', (_kind, entity, elapsed, damage) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [entity],
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 10, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 1, effects: [
+        { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(elapsed))).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals[0]?.state.health).toBeCloseTo(20 - (damage * 0.8 - 1))
+    expect(fixture.persisted.at(-1)?.statusEffects?.[0]?.state.absorptionHealthPoints).toBe(0)
+  })
+
+  it.each(['tnt', 'creeper', 'wither'])('applies resistance and absorption to %s damage', (kind) => {
+    const run = (resistance: boolean, absorption: boolean): number => {
+      const base = kind === 'wither' ? edgeWitherState(-5) : initialState()
+      const absorptionEffect: { type: 'absorption'; remainingSecs: number; pulseClockSecs: number; amplifier: number } = { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 }
+      const fixture = makeFixture({
+        ...base,
+        vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 10, experience: 0 } }],
+        entities: kind === 'tnt' ? [{ _tag: 'primed-tnt', entityId: entityId('protected-tnt'), at: { x: 4, y: 64, z: 0 }, burnedSecs: 3.9, owner: null }]
+          : kind === 'creeper' ? [{ _tag: 'living', entityId: entityId('protected-creeper'), entityType: 'creeper', at: { x: 1, y: 64, z: 0 }, health: 20, maxHealth: 20 }]
+            : [],
+        statusEffects: resistance ? [{ player: playerId('alice'), state: { ...(absorption ? { absorptionHealthPoints: 1 } : {}), effects: [
+          ...(absorption ? [absorptionEffect] : []),
+          { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: kind === 'creeper' ? 3 : 0 },
+        ] } }] : [],
+      }, kind === 'wither' ? edgeAt : undefined)
+      if (kind === 'creeper') expect(Result.isSuccess(fixture.server.tick(1_000))).toBe(true)
+      expect(Result.isSuccess(fixture.server.tick(kind === 'creeper' ? 600 : 400))).toBe(true)
+      const health = fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health
+      if (health === undefined) throw new Error('missing player health')
+      return health
+    }
+    const plain = run(false, false)
+    const resisted = run(true, false)
+    const absorbed = run(true, true)
+    expect(resisted).toBeGreaterThan(plain)
+    expect(absorbed).toBeCloseTo(resisted + 1)
+  })
+
   it('applies resistance only to poison ticks before resistance expires', () => {
     const fixture = makeFixture({
       ...initialState(),

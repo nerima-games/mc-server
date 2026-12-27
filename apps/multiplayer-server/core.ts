@@ -410,7 +410,8 @@ export interface SurvivalHungerPart {
   readonly tick: (
     state: SurvivalHungerState,
     elapsed: DeltaTimeSecs,
-  ) => Result.Result<Readonly<{ state: SurvivalHungerState; died: boolean }>, SurvivalHungerError>
+    effects: StatusEffectState,
+  ) => Result.Result<Readonly<{ state: SurvivalHungerState; effects: StatusEffectState; died: boolean }>, SurvivalHungerError>
 }
 
 /** A raw ChunkStore and synchronous access operations built by the server entrypoint. */
@@ -6173,17 +6174,15 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             const afterBoundary = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
             const endDamage = endPulse * POISON_DAMAGE_POINTS * statusEffectModifiers(afterBoundary).damageTakenMultiplier
             const finalAbsorbed = absorbStatusEffectDamage(afterBoundary, endDamage)
-            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, Math.max(
-              POISON_MINIMUM_HEALTH_POINTS,
-              health - absorbed.damage - finalAbsorbed.damage + advanced.regenerationPulses * REGENERATION_HEAL_POINTS,
-            ))
+            const poisonDamage = Math.min(Math.max(0, health - POISON_MINIMUM_HEALTH_POINTS), absorbed.damage + finalAbsorbed.damage)
+            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, health - poisonDamage + advanced.regenerationPulses * REGENERATION_HEAL_POINTS)
             current = finalAbsorbed.state
           } else {
             current = advanced.state
           }
         }
         if (JSON.stringify(current) !== JSON.stringify(effects)) {
-          if (!sameActiveEffects(effects, current) || current.absorptionHealthPoints !== effects.absorptionHealthPoints) timersOnly = false
+          if (!sameActiveEffects(effects, current)) timersOnly = false
           brewingCommits.push(() => statusEffects.set(player, current))
           changedEffects.set(player, current)
         }
@@ -6845,24 +6844,31 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
 
     if (hungerPlayers.size > 0) {
       const elapsed = DeltaTimeSecs(elapsedSecs)
-      const steps: Array<Readonly<{ player: PlayerId; playerVitals: MutableVitalsState; before: SurvivalHungerState; after: SurvivalHungerState; died: boolean }>> = []
+      const steps: Array<Readonly<{ player: PlayerId; playerVitals: MutableVitalsState; before: SurvivalHungerState; after: SurvivalHungerState; effects: StatusEffectState; effectsChanged: boolean; died: boolean }>> = []
       for (const player of hungerPlayers) {
         // hungerPlayers only holds players whose vitals ensurePlayerState created; detachPlayer removes both.
         const playerVitals = Option.getOrThrow(Option.fromNullishOr(vitals.get(player)))
         const before = readHunger(player, playerVitals)
         if (Result.isFailure(before)) return failStep(before.failure)
-        const ticked = options.parts.survivalHunger.tick(before.success, elapsed)
+        const effects = statusEffects.get(player) ?? emptyStatusEffectState()
+        const ticked = options.parts.survivalHunger.tick(before.success, elapsed, effects)
         if (Result.isFailure(ticked)) return failStep(hungerFailure(ticked.failure))
-        steps.push({ player, playerVitals, before: before.success, after: ticked.success.state, died: ticked.success.died })
+        steps.push({ player, playerVitals, before: before.success, after: ticked.success.state, effects: ticked.success.effects, effectsChanged: effects.absorptionHealthPoints !== ticked.success.effects.absorptionHealthPoints, died: ticked.success.died })
       }
       const changed = steps.filter((step) => hungerChanged(step.before, step.after))
-      if (changed.length > 0) {
+      const changedEffects = steps.filter((step) => step.effectsChanged)
+      const effectFrames = Result.all(changedEffects.map((step) => Result.flatMap(statusEffectsToWire(step.effects), (state) =>
+        Result.flatMap(revisionAfter(1), (nextRevision) => encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: nextRevision, player: step.player, state })))))
+      if (Result.isFailure(effectFrames)) return failStep(effectFrames.failure)
+      if (changed.length > 0 || changedEffects.length > 0) {
         const advancedRevision = advanceRevision(steps.some(({ died }) => died) ? 'state' : 'progress')
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
       }
       for (const step of steps) commitHunger(step.player, step.playerVitals, step.after)
-      if (changed.length > 0) {
+      for (const step of changedEffects) statusEffects.set(step.player, step.effects)
+      if (changed.length > 0 || changedEffects.length > 0) {
         stateChanged = true
+        for (const frame of effectFrames.success) orderedDeltaSends.push(() => broadcastFrame(frame))
         queueDelta(...applyPlayerDeaths(steps.filter((step) => step.died).map((step) => step.player), revision))
         for (const step of changed) {
           const presence = players.get(step.player)
