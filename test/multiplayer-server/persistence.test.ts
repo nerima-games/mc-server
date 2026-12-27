@@ -127,6 +127,21 @@ describe('latest multiplayer state persistence', () => {
 
     expect(writes).toEqual([undefined])
   })
+
+  it('allows a write to start a drain synchronously', async () => {
+    let draining: Promise<void> | undefined
+    const writes: number[] = []
+    const persistence = createLatestStatePersistence(async (state: number) => {
+      writes.push(state)
+      draining = persistence.drain()
+    }, vi.fn())
+
+    persistence.request(1)
+    expect(writes).toEqual([1])
+    expect(draining).toBeInstanceOf(Promise)
+    await draining
+    expect(writes).toEqual([1])
+  })
 })
 
 // CI Verify measured the arbitrary container components test at 2.63–3.99 s, near Vitest's 5 s default.
