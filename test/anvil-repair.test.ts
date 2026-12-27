@@ -94,11 +94,14 @@ describe('planAnvilOperation', () => {
     })
   })
 
-  it('rejects an unsupported enchantment in a malformed canonical payload', () => {
+  it.each([
+    ['not-supported', 1],
+    ['protection', -1],
+  ])('rejects malformed enchantment %s at level %s in a canonical payload', (id, level) => {
     const malformedOutput = {
       item: 'iron_boots',
       durability: null,
-      enchantments: [{ id: 'not-supported', level: 1 }],
+      enchantments: [{ id, level }],
     } as unknown as Parameters<typeof enchantedItemFromAnvilOutput>[0]
 
     expect(enchantedItemFromAnvilOutput(malformedOutput)).toBeUndefined()

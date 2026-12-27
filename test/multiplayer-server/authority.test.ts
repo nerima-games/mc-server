@@ -292,6 +292,25 @@ describe('multiplayer server authoritative state', () => {
     ]))
   })
 
+  it('hits the nearer player body before an overlapping zombie', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 20, experience: 0 } }],
+      entities: [
+        { _tag: 'arrow', entityId: entityId('overlap-arrow'), at: { x: 0, y: 65, z: 0 }, velocity: { x: 0, y: 0, z: -60 }, damage: 2, owner: null, ageTicks: 0 },
+        { _tag: 'living', entityId: entityId('overlap-zombie'), entityType: 'zombie', at: { x: 0, y: 64, z: -4.2 }, health: 20, maxHealth: 20 },
+      ],
+    }, { x: 0, y: 64, z: -4 })
+
+    expect(fixture.server.tick(100)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.vitals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ player: 'alice', state: expect.objectContaining({ health: 18 }) }),
+    ]))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'overlap-zombie', health: 20 }),
+    ]))
+  })
+
   it('clears a bow draw when a player leaves before disconnecting', () => {
     let now = 0
     const fixture = makeFixture({
@@ -323,6 +342,31 @@ describe('multiplayer server authoritative state', () => {
     expect(messages(fixture.sent).some((message) => message._tag === 'EntitySpawnDelta' || message._tag === 'PlayerInventoryDelta')).toBe(false)
     expect(fixture.persisted).toEqual([])
     expect(fixture.server.snapshot().revision).toBe(4)
+  })
+
+  it.each([0.4, -0.4])('fires an arrow in the direction of pitch %s', (pitch) => {
+    let now = 0
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'bow', count: 1 }, { item: 'arrow', count: 1 }], selectedSlot: 0 } }],
+    }, undefined, 'normal', { now: () => now })
+    expect(fixture.receive({
+      _tag: 'PlayerMove', player: playerId('alice'), world: worldId('world-1'),
+      at: { x: 0, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: pitch },
+    }).accepted).toBe(true)
+    expect(fixture.receive({
+      _tag: 'BowUseCommand', commandId: commandId('pitch-start'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'start',
+    }).accepted).toBe(true)
+    now = 1_000
+    expect(fixture.receive({
+      _tag: 'BowUseCommand', commandId: commandId('pitch-release'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'release',
+    }).accepted).toBe(true)
+    const arrow = fixture.persisted.at(-1)?.entities?.find((entity) => entity._tag === 'arrow')
+    expect(arrow?._tag).toBe('arrow')
+    if (arrow?._tag !== 'arrow') throw new Error('missing fired arrow')
+    expect(arrow.velocity.y).toBeCloseTo(Math.sin(pitch) * 32)
   })
 
   it('resolves bow charge, arrow consumption, and projectile damage on the server', () => {
@@ -3175,6 +3219,25 @@ describe('multiplayer server authoritative state', () => {
       _tag: 'PlayerStatusEffectsDelta', world: 'world-1', revision: 5, player: 'alice', state: { effects: [regeneration] },
     })
     expect(fixture.persisted.at(-1)?.statusEffects).toEqual([{ player: 'alice', state: { effects: [regeneration] } }])
+  })
+
+  it('rejects a consumable without a food definition without changing its state', () => {
+    const poison = { type: 'poison', remainingSecs: 20, pulseClockSecs: 0, amplifier: 0 } as const
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'milk_bucket', count: 1 }], selectedSlot: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [poison] } }],
+    })
+    expect(fixture.receive({
+      _tag: 'PlayerVitalsCommand', commandId: commandId('drink-milk-as-food'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: { _tag: 'eat', item: 'milk_bucket' },
+    })).toMatchObject({ accepted: false })
+    expect(fixture.persisted).toEqual([])
+    const saved = wholeStateAfterObserverJoins(fixture)
+    expect(saved.inventories).toEqual(expect.arrayContaining([
+      expect.objectContaining({ player: 'alice', state: expect.objectContaining({ slots: [{ item: 'milk_bucket', count: 1 }] }) }),
+    ]))
+    expect(saved.statusEffects).toEqual(expect.arrayContaining([{ player: 'alice', state: { effects: [poison] } }]))
   })
 
   it('rejects an eat command with a stale expected revision before resolving food', () => {
