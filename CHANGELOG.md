@@ -1,5 +1,20 @@
 # @nerima-games/mc-server
 
+## 0.5.0
+
+### Minor Changes
+
+- Apply multiplayer absorption, resistance, and fire resistance using shared gameplay rules.
+  Protocol 14 requires updating the client and server together.
+
+### Patch Changes
+
+- Validate server identifiers and preserve command retry behavior.
+
+- Preserve persistence queue behavior while removing unsafe initialization assertions.
+
+- Keep command results isolated by player and validate command identity before consulting stored results.
+
 ## 0.4.0
 
 ### Minor Changes
