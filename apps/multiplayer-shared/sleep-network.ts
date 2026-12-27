@@ -23,7 +23,7 @@ import {
   type SurvivalSleepValidationInput,
   type SurvivalSnapshot,
 } from '@nerima-games/mx-multiplayer'
-import { Brand, Result } from 'effect'
+import { Brand, Option, Result } from 'effect'
 
 import { parseWireJson } from './parse-wire-json.js'
 
@@ -381,7 +381,7 @@ export class SleepAuthority {
     }
     this.#requests.add(key)
     if (this.#requests.size > 1_024) {
-      this.#requests.delete(this.#requests.values().next().value as string)
+      this.#requests.delete(Option.getOrThrow(Option.fromNullishOr(this.#requests.values().next().value)))
     }
     const decision = this.#decide(command, actor, context)
     if (!decision.accepted) return { accepted: false, requestId: command.requestId, revision, reason: decision.reason }
