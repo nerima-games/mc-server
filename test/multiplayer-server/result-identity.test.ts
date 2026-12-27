@@ -46,17 +46,20 @@ describe('command identity and results', () => {
   })
 
   it('applies each player and command id at most once across interleavings', () => {
-    fc.assert(fc.property(fc.array(fc.tuple(fc.boolean(), fc.integer({ min: 0, max: 5 })), { minLength: 1, maxLength: 30 }), (operations) => {
+    const operation = fc.tuple(fc.boolean(), fc.integer({ min: 0, max: 5 }))
+    fc.assert(fc.property(operation, fc.array(operation, { maxLength: 28 }), (first, rest) => {
       const server = fixture()
       const commands = new Map<string, WireText>()
+      const operations = [first, ...rest, [!first[0], first[1]] as const, first]
       for (const [isAlice, id] of operations) {
         const player = isAlice ? alice : bob
         const key = `${player}-${String(id)}`
         const previous = commands.get(key)
-        const command = previous ?? select(player, key, id, server.snapshot().revision)
+        const command = previous ?? select(player, String(id), id + 1, server.snapshot().revision)
         const before = server.snapshot().revision
         const result = server.receive(player, command)
-        if (previous !== undefined && result.accepted) expect(server.snapshot().revision).toBe(before)
+        expect(result.accepted).toBe(true)
+        expect(server.snapshot().revision).toBe(previous === undefined ? before + 1 : before)
         commands.set(key, command)
       }
     }), { numRuns: 30 })

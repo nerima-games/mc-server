@@ -60,7 +60,7 @@ describe('per-player result limits', () => {
         if (kind === 'wither' || kind === 'dragon') {
           expect(replies.map((wire) => JSON.parse(wire))).toEqual([expect.objectContaining({ reason: 'stale-revision' })])
         } else if (kind === 'command') {
-          expect(replies.map((wire) => JSON.parse(wire))).toEqual([expect.objectContaining({ reason: 'invalid-command' })])
+          expect(replies.map((wire) => JSON.parse(wire))).toEqual([expect.objectContaining({ message: expect.objectContaining({ reason: 'invalid-command' }) })])
         } else {
           expect(replies).toHaveLength(0)
         }
@@ -68,7 +68,11 @@ describe('per-player result limits', () => {
       retained(bob, 'bob-old')
       retained(alice, 'alice-1')
       const evicted = send(alice, 'alice-0', true)
-      expect(evicted.map((wire) => JSON.parse(wire))).toEqual([expect.objectContaining({ reason: kind === 'wither' || kind === 'dragon' ? 'invalid-command' : 'stale-revision' })])
+      const reason = kind === 'wither' || kind === 'dragon' ? 'invalid-command' : 'stale-revision'
+      const result = expect.objectContaining({ reason })
+      expect(evicted.map((wire) => JSON.parse(wire))).toEqual([
+        kind === 'command' || kind === 'brewing' ? expect.objectContaining({ message: result }) : result,
+      ])
     },
   )
 })
