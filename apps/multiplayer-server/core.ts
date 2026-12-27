@@ -6168,15 +6168,20 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         contactSteps.push({ player, playerVitals, step })
       }
 
-      const contactDamage = (step: EnvironmentalContactDamageStep): number => step.damages.reduce((total, entry) => total + entry.amount, 0)
-      if (contactSteps.some(({ step }) => contactDamage(step) > 0)) {
+      const contactDamage = (player: PlayerId, step: EnvironmentalContactDamageStep): number => {
+        const effects = statusEffects.get(player) ?? emptyStatusEffectState()
+        const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(effects))
+        const { fireResistance } = statusEffectModifiers(validated)
+        return step.damages.reduce((total, entry) => total + (fireResistance && entry.cause === 'lava' ? 0 : entry.amount), 0)
+      }
+      if (contactSteps.some(({ player, step }) => contactDamage(player, step) > 0)) {
         const advancedRevision = advanceRevision()
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
       }
       for (const player of inactivePlayers) environmentalContactDamageStates.delete(player)
       for (const { player, playerVitals, step } of contactSteps) {
         environmentalContactDamageStates.set(player, step.state)
-        const damage = contactDamage(step)
+        const damage = contactDamage(player, step)
         if (damage <= 0) continue
 
         const wasAlive = playerVitals.health > 0

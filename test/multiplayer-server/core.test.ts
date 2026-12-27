@@ -105,7 +105,7 @@ const makeFixture = (
   initialWeather: 'clear' | 'rain' | 'thunder' = 'clear',
   dimension: Dimension = 'overworld',
   options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse'> & Readonly<{
-    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision'>>
+    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects'>>
   }> = {},
 ) => {
   const { metadata, ...serverOptions } = options
@@ -454,6 +454,26 @@ describe('authoritative multiplayer server core', () => {
 
       fixture.tick(1_000)
 
+      const vitals = messages(frames).find((message) => message._tag === 'PlayerVitalsDelta')
+      expect(vitals?.state.health).toBeLessThan(20)
+    })
+
+    it('prevents lava damage while fire resistance is active and resumes it after expiry', () => {
+      const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null, 6_000, undefined, undefined, undefined, {
+        metadata: { statusEffects: [{ player: playerId('alice'), state: { effects: [
+          { type: 'fire_resistance', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
+        ] } }] },
+      })
+      const frames = fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', {
+        _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+      }).accepted).toBe(true)
+      frames.length = 0
+      fixture.tick(1_000)
+      expect(messages(frames).filter((message) => message._tag === 'PlayerVitalsDelta')).toEqual([])
+      frames.length = 0
+      fixture.tick(4_000)
       const vitals = messages(frames).find((message) => message._tag === 'PlayerVitalsDelta')
       expect(vitals?.state.health).toBeLessThan(20)
     })
