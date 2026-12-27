@@ -6140,7 +6140,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const advanced = Result.getOrThrow(tickStatusEffects(current, DeltaTimeSecs(boundary - previous)))
           previous = boundary
           if (health > 0) {
-            const damage = advanced.poisonPulses * POISON_DAMAGE_POINTS * statusEffectModifiers(validated).damageTakenMultiplier
+            const multiplier = statusEffectModifiers(validated).damageTakenMultiplier
+            const damage = multiplier === 0 ? 0 : advanced.poisonPulses * POISON_DAMAGE_POINTS * multiplier
             const absorbed = absorbStatusEffectDamage(validated, damage)
             health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, Math.max(
               POISON_MINIMUM_HEALTH_POINTS,
