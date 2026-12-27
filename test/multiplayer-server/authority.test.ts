@@ -3285,7 +3285,7 @@ describe('multiplayer server authoritative state', () => {
     expect(health).toBeCloseTo(18.2)
   })
 
-  it('uses expired resistance when a poison tick lands exactly on expiry', () => {
+  it('does not apply resistance that expires at the poison tick', () => {
     const fixture = makeFixture({
       ...initialState(),
       vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 0, experience: 0 } }],
