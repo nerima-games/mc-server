@@ -459,7 +459,7 @@ describe('authoritative multiplayer server core', () => {
     })
 
     it('applies resistance and then consumes absorption once for server lava contact', () => {
-      const terrain = ({ x, y }: { x: number; y: number }) => x === 2 && y === 64 ? 'lava' as const : null
+      const terrain = ({ x, y }: { x: number; y: number }): 'lava' | null => x === 2 && y === 64 ? 'lava' : null
       const plain = makeFixture(terrain)
       const protectedPlayer = makeFixture(terrain, 6_000, undefined, undefined, undefined, {
         metadata: { statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [

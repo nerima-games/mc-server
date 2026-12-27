@@ -72,7 +72,7 @@ const decodeNames = (value: unknown): PlayerAnvilNamesDelta['names'] | undefined
   return names
 }
 
-export const encodeAnvilCommand = (command: AnvilCommand): WireText => JSON.stringify(command) as WireText
+export const encodeAnvilCommand = (command: AnvilCommand): WireText => JSON.stringify(command)
 
 export const decodeAnvilWireMessage = (wire: WireText): AnvilWireMessage | undefined => {
   if (wire.length > ANVIL_MAX_WIRE_LENGTH) return undefined

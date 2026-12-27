@@ -49,7 +49,7 @@ const decodeGrid = (value: unknown): CraftingGridCommand | undefined => {
   return { width, height, cells }
 }
 
-export const encodeCraftingCommand = (command: CraftingCommand): WireText => JSON.stringify(command) as WireText
+export const encodeCraftingCommand = (command: CraftingCommand): WireText => JSON.stringify(command)
 
 export const decodeCraftingWireMessage = (wire: WireText): CraftingWireMessage | undefined => {
   if (wire.length > CRAFTING_MAX_WIRE_LENGTH) return undefined

@@ -9,8 +9,11 @@ import { WITHER_MAX_WIRE_LENGTH } from '../multiplayer-shared/wither-network.js'
 
 export type UnknownRecord = Readonly<Record<string, unknown>>
 
+const isUnknownRecord = (value: unknown): value is UnknownRecord =>
+  typeof value === 'object' && value !== null
+
 export const unknownRecord = (value: unknown): UnknownRecord | undefined =>
-  typeof value === 'object' && value !== null ? value as UnknownRecord : undefined
+  isUnknownRecord(value) ? value : undefined
 
 export const specializedFrameWireLengths: ReadonlyMap<string, number> = new Map([
   ['PlayerDamageCommand', PLAYER_DAMAGE_MAX_WIRE_LENGTH],

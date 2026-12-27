@@ -3195,7 +3195,7 @@ describe('multiplayer server authoritative state', () => {
   it.each([
     ['golden_apple', 5, 0, 4],
     ['enchanted_golden_apple', 20, 3, 16],
-  ] as const)('applies and saves effects of %s', (item, remainingSecs, absorptionAmplifier, absorptionHealthPoints) => {
+  ] satisfies ReadonlyArray<readonly ['golden_apple' | 'enchanted_golden_apple', number, number, number]>)('applies and saves effects of %s', (item, remainingSecs, absorptionAmplifier, absorptionHealthPoints) => {
     const state = initialState()
     const fixture = makeFixture({
       ...state,
