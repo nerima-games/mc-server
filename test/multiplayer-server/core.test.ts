@@ -105,7 +105,7 @@ const makeFixture = (
   initialWeather: 'clear' | 'rain' | 'thunder' = 'clear',
   dimension: Dimension = 'overworld',
   options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse'> & Readonly<{
-    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision'>>
+    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects' | 'enderDragon'>>
   }> = {},
 ) => {
   const { metadata, ...serverOptions } = options
@@ -454,6 +454,80 @@ describe('authoritative multiplayer server core', () => {
 
       fixture.tick(1_000)
 
+      const vitals = messages(frames).find((message) => message._tag === 'PlayerVitalsDelta')
+      expect(vitals?.state.health).toBeLessThan(20)
+    })
+
+    it('applies resistance and then consumes absorption once for server lava contact', () => {
+      const terrain = ({ x, y }: { x: number; y: number }): 'lava' | null => x === 2 && y === 64 ? 'lava' : null
+      const plain = makeFixture(terrain)
+      const protectedPlayer = makeFixture(terrain, 6_000, undefined, undefined, undefined, {
+        metadata: { statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [
+          { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+          { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        ] } }] },
+      })
+      const run = (fixture: typeof plain) => {
+        const frames = fixture.connect('socket-a')
+        fixture.receive('socket-a', join('alice'))
+        expect(fixture.receive('socket-a', {
+          _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+        }).accepted).toBe(true)
+        frames.length = 0
+        fixture.tick(1_000)
+        return messages(frames)
+      }
+      const plainMessages = run(plain)
+      const protectedMessages = run(protectedPlayer)
+      const plainVitals = plainMessages.find((message) => message._tag === 'PlayerVitalsDelta')
+      const protectedVitals = protectedMessages.find((message) => message._tag === 'PlayerVitalsDelta')
+      const protectedEffects = protectedMessages.filter((message) => message._tag === 'PlayerStatusEffectsDelta').at(-1)
+      expect(plainVitals?._tag).toBe('PlayerVitalsDelta')
+      if (plainVitals?._tag !== 'PlayerVitalsDelta' || protectedVitals?._tag !== 'PlayerVitalsDelta' || protectedEffects?._tag !== 'PlayerStatusEffectsDelta') throw new Error('missing contact deltas')
+      const reducedDamage = (20 - plainVitals.state.health) * 0.8
+      expect(protectedEffects.state.absorptionHealthPoints).toBeCloseTo(Math.max(0, 4 - reducedDamage))
+      expect(protectedVitals.state.health).toBeCloseTo(20 - Math.max(0, reducedDamage - 4))
+    })
+
+    it('sends earlier poison vitals before a later player absorption update', () => {
+      const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null, 6_000, undefined, undefined, undefined, {
+        metadata: { statusEffects: [
+          { player: playerId('alice'), state: { effects: [{ type: 'poison', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 }] } },
+          { player: playerId('bob'), state: { absorptionHealthPoints: 4, effects: [{ type: 'absorption', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 }] } },
+        ] },
+      })
+      const frames = fixture.connect('socket-a')
+      fixture.connect('socket-b')
+      expect(fixture.receive('socket-a', join('alice')).accepted).toBe(true)
+      expect(fixture.receive('socket-b', join('bob')).accepted).toBe(true)
+      expect(fixture.receive('socket-b', {
+        _tag: 'PlayerMove', player: playerId('bob'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+      }).accepted).toBe(true)
+      frames.length = 0
+      fixture.tick(1_250)
+      const updates = messages(frames)
+      const aliceVitals = updates.findIndex((message) => message._tag === 'PlayerVitalsDelta' && message.player === 'alice')
+      const bobAbsorption = updates.findIndex((message) => message._tag === 'PlayerStatusEffectsDelta' && message.player === 'bob' && message.state.absorptionHealthPoints === 0)
+      expect(aliceVitals).toBeGreaterThanOrEqual(0)
+      expect(bobAbsorption).toBeGreaterThan(aliceVitals)
+    })
+
+    it('prevents lava damage while fire resistance is active and resumes it after expiry', () => {
+      const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null, 6_000, undefined, undefined, undefined, {
+        metadata: { statusEffects: [{ player: playerId('alice'), state: { effects: [
+          { type: 'fire_resistance', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
+        ] } }] },
+      })
+      const frames = fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', {
+        _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+      }).accepted).toBe(true)
+      frames.length = 0
+      fixture.tick(1_000)
+      expect(messages(frames).filter((message) => message._tag === 'PlayerVitalsDelta')).toEqual([])
+      frames.length = 0
+      fixture.tick(4_000)
       const vitals = messages(frames).find((message) => message._tag === 'PlayerVitalsDelta')
       expect(vitals?.state.health).toBeLessThan(20)
     })
@@ -1490,11 +1564,36 @@ describe('authoritative multiplayer server core', () => {
   })
 })
 
+describe('ender dragon contact protection', () => {
+  it('applies resistance and absorption to dragon damage', () => {
+    const fixture = makeFixture(undefined, undefined, { x: 8, y: 72, z: 0 }, undefined, 'end', {
+      metadata: {
+        enderDragon: { phase: 'perching', phaseTimerSecs: 3.9, health: 200, rewardEmitted: false },
+        statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 1, effects: [
+          { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+          { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        ] } }],
+      },
+    })
+    const frames = fixture.connect('socket-a')
+    expect(fixture.receive('socket-a', { ...join('alice'), at: { x: 8, y: 72, z: 0 } }).accepted).toBe(true)
+    frames.length = 0
+    fixture.tick(100)
+    const vitals = messages(frames).find((message) => message._tag === 'PlayerVitalsDelta')
+    expect(vitals?._tag === 'PlayerVitalsDelta' ? vitals.state.health : undefined).toBeCloseTo(13)
+    expect(messages(frames)).toContainEqual(expect.objectContaining({ _tag: 'PlayerStatusEffectsDelta', state: expect.objectContaining({ absorptionHealthPoints: 0 }) }))
+  })
+})
+
 describe('player-versus-player attacks', () => {
   const equipment = { head: null, chest: null, legs: null, feet: null, offhand: null }
-  const armedFixture = (chest: 'iron_chestplate' | 'leather_chestplate' | 'gold_chestplate' = 'iron_chestplate') => {
+  const armedFixture = (chest: 'iron_chestplate' | 'leather_chestplate' | 'gold_chestplate' = 'iron_chestplate', protectedTarget = false) => {
     const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
       metadata: {
+        statusEffects: protectedTarget ? [{ player: playerId('bob'), state: { absorptionHealthPoints: 4, effects: [
+          { type: 'absorption', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+          { type: 'resistance', remainingSecs: 30, pulseClockSecs: 0, amplifier: 0 },
+        ] } }] : [],
         inventories: [
           { player: playerId('alice'), state: { slots: [{ item: 'diamond_sword', count: 1 }], selectedSlot: 0 } },
           {
@@ -1536,6 +1635,13 @@ describe('player-versus-player attacks', () => {
 
     expect(fixture.healthOf(fixture.alice, 'bob')).toBeCloseTo(20 - 7 * 0.9)
     expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(20 - 7 * 0.9)
+  })
+
+  it('applies resistance and absorption to a player attack after armour', () => {
+    const fixture = armedFixture('iron_chestplate', true)
+    expect(fixture.attack('bob').accepted).toBe(true)
+    expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(20 - (7 * 0.9 * 0.8 - 4))
+    expect(messages(fixture.bob)).toContainEqual(expect.objectContaining({ _tag: 'PlayerStatusEffectsDelta', player: 'bob', state: expect.objectContaining({ absorptionHealthPoints: 0 }) }))
   })
 
   it.each([
