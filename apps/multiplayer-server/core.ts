@@ -28,7 +28,7 @@ import {
   SurvivalAuthority,
   type SurvivalEvent,
 } from '@nerima-games/mx-multiplayer'
-import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, resolvedBlockOfId, type ResolvedBlock, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
+import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, resolvedBlockOfId, type ResolvedBlock, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, foodDefinitionOf, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
 import { aabbOfCollisionShape, blockAABB, centreOfFoot, collidesWith, entityAABB, FootY, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
 import { ContainerSlotSchema, applyRedstoneHostEvents, type RedstoneWorldRuntimeService, type RedstoneHostLookup, type RedstoneHostWritePort, PistonBlockOffsetSchema, pistonPositionAt, validatePistonPlan, type PistonCellRead, type PistonMovementPlan } from '@nerima-games/mx-redstone'
 import { blockIndex, readBlock, type Chunk, type ChunkWithBlockStates, CHUNK_HEIGHT, CHUNK_VOLUME, END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, getBlockAt, nearestStrongholdSite, NoiseSeed as WorldgenNoiseSeed, type ChunkSource, type ChunkStoreApi, type ChunkStoreError, type ChunkPersistenceError, type Dimension, type ChunkBiomeType, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
@@ -39,7 +39,7 @@ import {
   advanceWeather,
   bowCharge,
   bowDamage,
-  arrowHitProjection,
+  entityHitboxDimensionsOf,
   castFishing,
   advanceFishing,
   canFireBow,
@@ -72,6 +72,7 @@ import {
   PLAYER_MAXIMUM_HEALTH_POINTS,
   tickStatusEffects,
   statusEffectModifiers,
+  ValidatedStatusEffectStateSchema,
   blockLoot,
   isBucketItem,
   isWithinLightningStrikeRadius,
@@ -678,6 +679,35 @@ const supportedHostileEcosystemMobKind = (entityType: string) => {
 
 const isAuthoritativeHostileMob = (entityType: string): boolean =>
   entityType === CREEPER_KIND || entityType === ENDERMAN_KIND || supportedHostileEcosystemMobKind(entityType) !== undefined
+
+const arrowBodyHitProjection = (
+  from: Position,
+  to: Position,
+  at: BlockPos,
+  width: number,
+  height: number,
+): number | undefined => {
+  const halfWidth = width / 2
+  let entry = 0
+  let exit = 1
+  for (const [start, end, min, max] of [
+    [from.x, to.x, at.x - halfWidth, at.x + halfWidth],
+    [from.y, to.y, at.y, at.y + height],
+    [from.z, to.z, at.z - halfWidth, at.z + halfWidth],
+  ] as const) {
+    const direction = end - start
+    if (direction === 0) {
+      if (start < min || start > max) return undefined
+    } else {
+      const first = (min - start) / direction
+      const second = (max - start) / direction
+      entry = Math.max(entry, Math.min(first, second))
+      exit = Math.min(exit, Math.max(first, second))
+      if (entry > exit) return undefined
+    }
+  }
+  return entry
+}
 
 const mobWireState = (value: unknown): MobWireState => {
   const state = unknownRecord(value)
@@ -2777,6 +2807,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       case 'dead':
         return { accepted: false, reason: 'invalid-command' }
       case 'consume': {
+        if (foodDefinitionOf(held) === undefined) return { accepted: false, reason: 'invalid-command' }
         const slot = inventory.selectedSlot
         if (inventory.slots[slot]?.item !== held) return { accepted: false, reason: 'insufficient-items' }
         const { foodPoints, saturationModifier } = food.success
@@ -2784,7 +2815,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           accepted: true,
           operation: (hunger, state) => hunger.eat(state, foodPoints, saturationModifier),
           consumedSlot: slot,
-          effects: food.success.effects,
+          effects: food.success.effects.filter((effect) => effect.type !== 'absorption' && effect.type !== 'resistance' && effect.type !== 'fire_resistance'),
         }
       }
     }
@@ -3091,7 +3122,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           at: { x: actor.at.x, y: actor.at.y + 1.5, z: actor.at.z },
           velocity: {
             x: -Math.sin(actor.facing.yawRadians) * horizontal * speed,
-            y: -Math.sin(actor.facing.pitchRadians) * speed,
+            y: Math.sin(actor.facing.pitchRadians) * speed,
             z: -Math.cos(actor.facing.yawRadians) * horizontal * speed,
           },
           damage: bowDamage(charge, powerLevel === undefined ? {} : { powerLevel }),
@@ -3458,7 +3489,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           enchantments: enchantments.get(message.player)?.items.get(message.heldSlot)?.enchantments ?? [],
           mobKind: entity.entityType,
           ticksSinceLastAttack: ticksSinceMeleeAttack(lastMobAttackTicks.get(message.player), attackTick),
-          damageBonus: statusEffectModifiers(statusEffects.get(message.player) ?? emptyStatusEffectState()).attackDamageBonus,
+          damageBonus: statusEffectModifiers(Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(statusEffects.get(message.player) ?? emptyStatusEffectState()))).attackDamageBonus,
         })
         for (const [player, tick] of lastMobAttackTicks) {
           if (attackTick - tick >= RECHARGED_TICKS) lastMobAttackTicks.delete(player)
@@ -5788,7 +5819,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const plannedTick = SimulationTick(simulationTick - elapsedTicks + gameTick + 1)
       // The roster's target only stands in for a mob without a movement goal, and stepEcosystemMob has just set each
       // mob's goal from its own nearest player, or from wandering when there is none, so no roster target is needed.
-      const planned = Result.getOrThrow(planMobMovementRoster(roster, undefined, movementWorld, plannedTick, dimension))
+      const planned = Result.getOrThrow(planMobMovementRoster(roster, undefined, movementWorld, plannedTick, dimension, {
+        target: undefined, looking: new Set(), visible: new Set(),
+      }))
       const [fault] = planned.faults
       if (fault !== undefined) return Result.fail({ _tag: 'MobMovementFailure', fault })
       const plannedById = new Map(planned.roster.entities.map((entity) => [String(entity.id), entity]))
@@ -6373,9 +6406,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             }>> = []
             for (const candidate of entities.values()) {
               if (candidate._tag !== 'living') continue
-              // A stored entity position is finite, and adding 0.9 to it stays finite.
-              const targetPosition = Result.getOrThrow(positionFromNumbers(candidate.at.x, candidate.at.y + 0.9, candidate.at.z))
-              const projection = arrowHitProjection(fromPosition, toPosition, targetPosition)
+              const { width, height } = entityHitboxDimensionsOf(EntityKind(candidate.entityType))
+              const projection = arrowBodyHitProjection(fromPosition, toPosition, candidate.at, width, height)
               if (projection !== undefined) livingHits.push({ candidate, projection })
             }
             livingHits.sort((left, right) => left.projection - right.projection)
@@ -6383,9 +6415,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             const playerHits: Array<Readonly<{ player: PlayerId; projection: number }>> = []
             for (const [player, presence] of players) {
               if (player === entity.owner || presence.world !== worldId || (vitals.get(player)?.health ?? 0) <= 0) continue
-              // A stored player position is finite, and adding 0.9 to it stays finite.
-              const targetPosition = Result.getOrThrow(positionFromNumbers(presence.at.x, presence.at.y + 0.9, presence.at.z))
-              const projection = arrowHitProjection(fromPosition, toPosition, targetPosition)
+              const projection = arrowBodyHitProjection(fromPosition, toPosition, presence.at, 2 * PLAYER_HALF_WIDTH, 2 * PLAYER_HALF_HEIGHT)
               if (projection !== undefined) playerHits.push({ player, projection })
             }
             playerHits.sort((left, right) => left.projection - right.projection)

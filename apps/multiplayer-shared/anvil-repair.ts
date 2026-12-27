@@ -1,5 +1,6 @@
 import { Brand, Option, Result } from 'effect'
 import { ITEM_TYPES, type ItemType } from '@nerima-games/mc-kernel'
+import { EnchantmentLevel } from '@nerima-games/mc-kernel/domain/quantities'
 import {
   ENCHANTMENT_IDS,
   ENCHANTMENT_REGISTRY,
@@ -203,11 +204,13 @@ export const enchantedItemFromAnvilOutput = (
   output: CanonicalAnvilItemPayload,
 ): EnchantedItem | undefined => {
   if (output.enchantments.length === 0) return undefined
-  const enchantments: Array<{ readonly id: EnchantmentId; readonly level: number }> = []
+  const enchantments: Array<{ readonly id: EnchantmentId; readonly level: EnchantmentLevel }> = []
   for (const enchantment of output.enchantments) {
     const id = String(enchantment.id)
     if (!isGameplayEnchantmentId(id)) return undefined
-    enchantments.push({ id, level: enchantment.level })
+    const level = EnchantmentLevel.result(enchantment.level)
+    if (Result.isFailure(level)) return undefined
+    enchantments.push({ id, level: level.success })
   }
   return {
     item: output.item,

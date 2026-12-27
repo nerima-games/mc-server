@@ -14,7 +14,7 @@ import {
 } from '@nerima-games/mx-multiplayer'
 import type { Dimension } from '@nerima-games/mc-worldgen'
 import { brewingState, itemStack, CHEST_CONTAINER_CAPACITY } from '@nerima-games/mc-sim'
-import { AIR_BLOCK_ID, blockIdOf, EncodedBlockStateSchema, itemStackFromUnknown } from '@nerima-games/mc-kernel'
+import { AIR_BLOCK_ID, blockIdOf, EncodedBlockStateSchema, EnchantmentLevel, itemStackFromUnknown } from '@nerima-games/mc-kernel'
 import { Option, Result, Schema } from 'effect'
 import { describe, expect, it } from 'vitest'
 
@@ -1492,14 +1492,14 @@ describe('authoritative multiplayer server core', () => {
 
 describe('player-versus-player attacks', () => {
   const equipment = { head: null, chest: null, legs: null, feet: null, offhand: null }
-  const armedFixture = () => {
+  const armedFixture = (chest: 'iron_chestplate' | 'leather_chestplate' | 'gold_chestplate' = 'iron_chestplate') => {
     const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
       metadata: {
         inventories: [
           { player: playerId('alice'), state: { slots: [{ item: 'diamond_sword', count: 1 }], selectedSlot: 0 } },
           {
             player: playerId('bob'),
-            state: { slots: [], selectedSlot: 0, equipment: { ...equipment, chest: { item: 'iron_chestplate', count: 1 } } },
+            state: { slots: [], selectedSlot: 0, equipment: { ...equipment, chest: { item: chest, count: 1 } } },
           },
         ],
       },
@@ -1538,6 +1538,16 @@ describe('player-versus-player attacks', () => {
     expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(20 - 7 * 0.9)
   })
 
+  it.each([
+    ['leather_chestplate', 20 - 7 * 0.976],
+    ['gold_chestplate', 20 - 7 * 0.94],
+  ] as const)('applies %s protection against a player attack', (chest, expectedHealth) => {
+    const fixture = armedFixture(chest)
+
+    expect(fixture.attack('bob')).toEqual(expect.objectContaining({ accepted: true }))
+    expect(fixture.healthOf(fixture.bob, 'bob')).toBeCloseTo(expectedHealth)
+  })
+
   it('counts the weapon sharpness and the target protection', () => {
     const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
       metadata: {
@@ -1546,8 +1556,8 @@ describe('player-versus-player attacks', () => {
           { player: playerId('bob'), state: { slots: [{ item: 'iron_chestplate', count: 1 }], selectedSlot: 0 } },
         ],
         enchantments: [
-          { player: playerId('alice'), seed: 1, items: [{ slot: 0, item: { item: 'diamond_sword', durability: { current: 1561, max: 1561 }, enchantments: [{ id: 'sharpness', level: 2 }] } }] },
-          { player: playerId('bob'), seed: 1, items: [{ slot: 0, item: { item: 'iron_chestplate', durability: { current: 240, max: 240 }, enchantments: [{ id: 'protection', level: 4 }] } }] },
+          { player: playerId('alice'), seed: 1, items: [{ slot: 0, item: { item: 'diamond_sword', durability: { current: 1561, max: 1561 }, enchantments: [{ id: 'sharpness', level: EnchantmentLevel(2) }] } }] },
+          { player: playerId('bob'), seed: 1, items: [{ slot: 0, item: { item: 'iron_chestplate', durability: { current: 240, max: 240 }, enchantments: [{ id: 'protection', level: EnchantmentLevel(4) }] } }] },
         ],
       },
     })
@@ -1702,7 +1712,7 @@ describe('player-versus-player attacks', () => {
   })
 
   it('keeps the enchantments of a worn weapon in step, spares some wear for Unbreaking and drops them when it breaks', () => {
-    const enchanted = { item: 'diamond_sword', durability: { current: 20, max: 1_561 }, enchantments: [{ id: 'unbreaking', level: 3 }] } as const
+    const enchanted = { item: 'diamond_sword', durability: { current: 20, max: 1_561 }, enchantments: [{ id: 'unbreaking', level: EnchantmentLevel(3) }] } as const
     const fixture = makeFixture(undefined, undefined, undefined, undefined, undefined, {
       metadata: {
         inventories: [

@@ -12,7 +12,7 @@ import {
   type WorldId,
 } from '@nerima-games/mx-multiplayer'
 import {
-  AIR_BLOCK_ID, BlockAxis, blockIdOf, defaultBlockState, CHUNK_SIZE_XZ, DeltaTimeSecs, EncodedBlockStateSchema, type ChunkCoord, EntityHealthPoints, EntityId as KernelEntityId, EntityKind, EntitySerial,
+  AIR_BLOCK_ID, BlockAxis, blockIdOf, defaultBlockState, CHUNK_SIZE_XZ, DeltaTimeSecs, EncodedBlockStateSchema, EnchantmentLevel, type ChunkCoord, EntityHealthPoints, EntityId as KernelEntityId, EntityKind, EntitySerial,
   PositionAxis, SimulationTick, position, itemStackFromUnknown, type Position,
 } from '@nerima-games/mc-kernel'
 import { CHEST_CONTAINER_CAPACITY, DISPENSER_CONTAINER_CAPACITY, HOPPER_CONTAINER_CAPACITY, containerCapacity, DEFAULT_TICK_DURATION, WitherChargeRemainingSecs, WitherHealthPoints } from '@nerima-games/mc-sim'
@@ -257,6 +257,60 @@ const wholeStateAfterObserverJoins = (fixture: ReturnType<typeof makeFixture>): 
 vi.setConfig({ testTimeout: 20_000 })
 
 describe('multiplayer server authoritative state', () => {
+  it('hits the inside of a ghast body away from its centre', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [
+        { _tag: 'living', entityId: entityId('ghast-target'), entityType: 'ghast', at: { x: 0, y: 70, z: -4 }, health: 20, maxHealth: 20 },
+        { _tag: 'arrow', entityId: entityId('ghast-arrow'), at: { x: 1.5, y: 73, z: -7 }, velocity: { x: 0, y: 0, z: 100 }, damage: 2, owner: null, ageTicks: 0 },
+      ],
+    })
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'ghast-target', health: 18 }),
+    ]))
+  })
+
+  it.each([
+    ['on the side face', 2, 73, -7, 18],
+    ['outside the side face', 2.01, 73, -7, 20],
+    ['above the body', 1.5, 74.01, -7, 20],
+    ['starting inside the body', 1.5, 73, -4, 18],
+  ])('handles an arrow %s', (_description, x, y, z, health) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [
+        { _tag: 'living', entityId: entityId('ghast-target'), entityType: 'ghast', at: { x: 0, y: 70, z: -4 }, health: 20, maxHealth: 20 },
+        { _tag: 'arrow', entityId: entityId('ghast-arrow'), at: { x, y, z }, velocity: { x: 0, y: 0, z: 100 }, damage: 2, owner: null, ageTicks: 0 },
+      ],
+    })
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'ghast-target', health }),
+    ]))
+  })
+
+  it('hits the nearer player body before an overlapping zombie', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 20, experience: 0 } }],
+      entities: [
+        { _tag: 'arrow', entityId: entityId('overlap-arrow'), at: { x: 0, y: 65, z: 0 }, velocity: { x: 0, y: 0, z: -60 }, damage: 2, owner: null, ageTicks: 0 },
+        { _tag: 'living', entityId: entityId('overlap-zombie'), entityType: 'zombie', at: { x: 0, y: 64, z: -4.2 }, health: 20, maxHealth: 20, mobState: { attackCooldownSecs: 1, motionPhase: 0, provoked: false } },
+      ],
+    }, { x: 0, y: 64, z: -4 })
+
+    expect(fixture.server.tick(100)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.vitals).toEqual(expect.arrayContaining([
+      expect.objectContaining({ player: 'alice', state: expect.objectContaining({ health: 18 }) }),
+    ]))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'overlap-zombie', health: 20 }),
+    ]))
+  })
+
   it('clears a bow draw when a player leaves before disconnecting', () => {
     let now = 0
     const fixture = makeFixture({
@@ -290,6 +344,31 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.server.snapshot().revision).toBe(4)
   })
 
+  it.each([0.4, -0.4])('fires an arrow in the direction of pitch %s', (pitch) => {
+    let now = 0
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'bow', count: 1 }, { item: 'arrow', count: 1 }], selectedSlot: 0 } }],
+    }, undefined, 'normal', { now: () => now })
+    expect(fixture.receive({
+      _tag: 'PlayerMove', player: playerId('alice'), world: worldId('world-1'),
+      at: { x: 0, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: pitch },
+    }).accepted).toBe(true)
+    expect(fixture.receive({
+      _tag: 'BowUseCommand', commandId: commandId('pitch-start'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'start',
+    }).accepted).toBe(true)
+    now = 1_000
+    expect(fixture.receive({
+      _tag: 'BowUseCommand', commandId: commandId('pitch-release'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: 'release',
+    }).accepted).toBe(true)
+    const arrow = fixture.persisted.at(-1)?.entities?.find((entity) => entity._tag === 'arrow')
+    expect(arrow?._tag).toBe('arrow')
+    if (arrow?._tag !== 'arrow') throw new Error('missing fired arrow')
+    expect(arrow.velocity.y).toBeCloseTo(Math.sin(pitch) * 32)
+  })
+
   it('resolves bow charge, arrow consumption, and projectile damage on the server', () => {
     let now = 0
     const state = initialState()
@@ -307,7 +386,7 @@ describe('multiplayer server authoritative state', () => {
           item: {
             item: 'bow',
             durability: { current: 384, max: 384 },
-            enchantments: [{ id: 'power', level: 1 }],
+            enchantments: [{ id: 'power', level: EnchantmentLevel(1) }],
           },
         }],
       }],
@@ -2030,7 +2109,7 @@ describe('multiplayer server authoritative state', () => {
     const enchantedHelmet = {
       item: 'iron_helmet' as const,
       durability: { current: 80, max: 165 },
-      enchantments: [{ id: 'protection' as const, level: 2 }],
+      enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }],
     }
     const fixture = makeFixture({
       ...state,
@@ -2157,7 +2236,7 @@ describe('multiplayer server authoritative state', () => {
     const enchantedBoots = {
       item: 'iron_boots' as const,
       durability: { current: 195, max: 195 },
-      enchantments: [{ id: 'protection' as const, level: 2 }],
+      enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }],
     }
     const fixture = makeFixture({
       ...state,
@@ -2907,7 +2986,7 @@ describe('multiplayer server authoritative state', () => {
     const enchantedBoots = {
       item: 'iron_boots' as const,
       durability: { current: 195, max: 195 },
-      enchantments: [{ id: 'protection' as const, level: 2 }],
+      enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }],
     }
     const fixture = makeFixture({
       ...state,
@@ -3113,13 +3192,16 @@ describe('multiplayer server authoritative state', () => {
     }))
   })
 
-  it('applies the status effects mx-gameplay grants for an eaten food', () => {
+  it.each([
+    ['golden_apple', 5],
+    ['enchanted_golden_apple', 20],
+  ] as const)('applies and saves representable effects of %s', (item, remainingSecs) => {
     const state = initialState()
     const fixture = makeFixture({
       ...state,
       inventories: [{
         player: playerId('alice'),
-        state: { slots: [...state.inventories[0]!.state.slots, { item: 'golden_apple', count: 1 }], selectedSlot: state.inventories[0]!.state.slots.length },
+        state: { slots: [...state.inventories[0]!.state.slots, { item, count: 1 }], selectedSlot: state.inventories[0]!.state.slots.length },
       }],
     })
     fixture.sent.length = 0
@@ -3129,16 +3211,33 @@ describe('multiplayer server authoritative state', () => {
       player: playerId('alice'),
       world: worldId('world-1'),
       expectedRevision: 4,
-      action: { _tag: 'eat', item: 'golden_apple' },
+      action: { _tag: 'eat', item },
     }).accepted).toBe(true)
-    // resolveFoodUse grants the golden apple's regeneration (kernel food data, chance 1); absorption
-    // has no mx-gameplay status-effect type, so it is not part of the consume outcome.
     const effects = messages(fixture.sent).find((message) => message._tag === 'PlayerStatusEffectsDelta')
-    const regeneration = { type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1 }
+    const regeneration = { type: 'regeneration', remainingSecs, pulseClockSecs: 0, amplifier: 1 }
     expect(effects).toEqual({
       _tag: 'PlayerStatusEffectsDelta', world: 'world-1', revision: 5, player: 'alice', state: { effects: [regeneration] },
     })
     expect(fixture.persisted.at(-1)?.statusEffects).toEqual([{ player: 'alice', state: { effects: [regeneration] } }])
+  })
+
+  it('rejects a consumable without a food definition without changing its state', () => {
+    const poison = { type: 'poison', remainingSecs: 20, pulseClockSecs: 0, amplifier: 0 } as const
+    const fixture = makeFixture({
+      ...initialState(),
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'milk_bucket', count: 1 }], selectedSlot: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [poison] } }],
+    })
+    expect(fixture.receive({
+      _tag: 'PlayerVitalsCommand', commandId: commandId('drink-milk-as-food'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: { _tag: 'eat', item: 'milk_bucket' },
+    })).toMatchObject({ accepted: false })
+    expect(fixture.persisted).toEqual([])
+    const saved = wholeStateAfterObserverJoins(fixture)
+    expect(saved.inventories).toEqual(expect.arrayContaining([
+      expect.objectContaining({ player: 'alice', state: expect.objectContaining({ slots: [{ item: 'milk_bucket', count: 1 }] }) }),
+    ]))
+    expect(saved.statusEffects).toEqual(expect.arrayContaining([{ player: 'alice', state: { effects: [poison] } }]))
   })
 
   it('rejects an eat command with a stale expected revision before resolving food', () => {
@@ -3613,7 +3712,9 @@ describe('multiplayer server authoritative state', () => {
             id: KernelEntityId(mob.id), kind: EntityKind(mob.kind), feetPosition: mob.feet, healthPoints: EntityHealthPoints(10),
             behaviour: mob.ecosystem, dimension: 'overworld',
           })),
-        }, undefined, world, SimulationTick(simulationTick), 'overworld'))
+        }, undefined, world, SimulationTick(simulationTick), 'overworld', {
+          target: undefined, looking: new Set(), visible: new Set(),
+        }))
         expect(planned.faults).toEqual([])
         current = stepped.map((mob, index) => {
           const entity = planned.roster.entities[index]
@@ -3874,6 +3975,62 @@ describe('multiplayer server authoritative state', () => {
     expect(walled).not.toEqual(open)
   }, 20_000)
 
+  it('routes a zombie around a step when the ceiling prevents jumping in place', () => {
+    const start = { x: 0.5, y: 64, z: 0.5 }
+    const playerAt = { x: 4.5, y: 65, z: 0.5 }
+    const run = (lowCeiling: boolean) => {
+      const terrain = terrainFrom(({ x, y, z }) => {
+        if (y === (x >= 1 ? 64 : 63)) return 'stone'
+        if (lowCeiling && x === 0 && y === 66 && z === 0) return 'stone'
+        return null
+      })
+      const fixture = makeFixture({
+        ...initialState(), blocks: [], containers: [], furnaces: [],
+        entities: [{ _tag: 'living', entityId: entityId('step-zombie'), entityType: 'zombie', at: start, health: 20, maxHealth: 20 }],
+      }, playerAt, 'normal', { chunkSource: terrain })
+      expect(fixture.server.tick(3_000)).toEqual(Result.succeed({ refusals: [] }))
+      const entity = fixture.persisted.at(-1)?.entities?.find(({ entityId: id }) => id === 'step-zombie')
+      if (entity === undefined) throw new Error('the zombie is persisted')
+      return entity.at
+    }
+
+    const open = run(false)
+    const covered = run(true)
+    expect(open.x).toBeGreaterThan(1)
+    expect(covered.x).toBeGreaterThan(1)
+    expect(Math.abs(covered.z - start.z)).toBeGreaterThan(0.2)
+  })
+
+  it('lets a zombie wander when the player is outside its follow range', () => {
+    const start = { x: 40, y: 64, z: 0 }
+    const fixture = makeFixture({
+      ...initialState(),
+      entities: [{ _tag: 'living', entityId: entityId('idle-zombie'), entityType: 'zombie', at: start, health: 20, maxHealth: 20 }],
+    }, undefined, 'normal', { chunkSource: floorTerrain(63, 'stone') })
+
+    expect(fixture.server.tick(1_000)).toEqual(Result.succeed({ refusals: [] }))
+    expect(fixture.persisted.at(-1)?.entities).toEqual(expect.arrayContaining([
+      expect.objectContaining({ entityId: 'idle-zombie', at: expect.not.objectContaining(start) }),
+    ]))
+  })
+
+  it('applies a skeleton attack at close range', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 17, experience: 7 } }],
+      entities: [{
+        _tag: 'living', entityId: entityId('close-skeleton'), entityType: 'skeleton',
+        at: { x: 1, y: 64, z: 0 }, health: 20, maxHealth: 20,
+      }],
+    })
+    fixture.sent.length = 0
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'PlayerVitalsDelta', player: 'alice', state: expect.objectContaining({ health: 20 - SKELETON_ATTACK_DAMAGE }),
+    }))
+  })
+
   it('applies hostile mob attacks to the nearest player and preserves cooldown state', () => {
     const fixture = makeFixture({
       ...initialState(),
@@ -3982,6 +4139,21 @@ describe('multiplayer server authoritative state', () => {
     expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
       _tag: 'EntityUpdateDelta', entity: expect.objectContaining({ entityId: 'peaceful-cow' }),
     }))
+  })
+
+  it('does not let a zombie attack a player three blocks below it', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 17, experience: 0 } }],
+      entities: [{
+        _tag: 'living', entityId: entityId('zombie-above'), entityType: 'zombie',
+        at: { x: 0, y: 67, z: 0 }, health: 20, maxHealth: 20,
+      }],
+    }, undefined, 'normal', { chunkSource: terrainFrom(({ y }) => y === 63 || y === 66 ? 'stone' : null) })
+    fixture.sent.length = 0
+
+    expect(fixture.server.tick(50)).toEqual(Result.succeed({ refusals: [] }))
+    expect(messages(fixture.sent).some((message) => message._tag === 'PlayerVitalsDelta')).toBe(false)
   })
 
   it('applies zombie melee damage through the authoritative entity loop', () => {
@@ -4442,6 +4614,29 @@ describe('multiplayer server authoritative state', () => {
     ])
   })
 
+  it.each([
+    ['stone_pickaxe', false],
+    ['iron_pickaxe', true],
+  ] as const)('uses %s against diamond ore at the harvest tier boundary', (tool, dropsDiamond) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      blocks: [{ at: { x: 1, y: 64, z: 0 }, block: 'diamond_ore' }],
+      containers: [],
+      furnaces: [],
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: tool, count: 1 }], selectedSlot: 0 } }],
+    }, undefined, 'normal', { allowedBlocks: new Set(['diamond_ore']) })
+    fixture.sent.length = 0
+    expect(fixture.receive({
+      _tag: 'BlockBreak', player: playerId('alice'), world: worldId('world-1'), at: { x: 1, y: 64, z: 0 },
+    }).accepted).toBe(true)
+    const drops = messages(fixture.sent).filter((message) => message._tag === 'EntitySpawnDelta')
+    if (dropsDiamond) {
+      expect(drops).toEqual([expect.objectContaining({ entity: expect.objectContaining({ stack: { item: 'diamond', count: 1 } }) })])
+    } else {
+      expect(drops).toEqual([])
+    }
+  })
+
   it('registers and removes facility state across block placement and break', () => {
     const state = initialState()
     const fixture = makeFixture({
@@ -4451,7 +4646,7 @@ describe('multiplayer server authoritative state', () => {
       furnaces: [],
       inventories: [{
         player: playerId('alice'),
-        state: { slots: [{ item: 'chest', count: 1 }, { item: 'furnace', count: 1 }], selectedSlot: 0 },
+        state: { slots: [{ item: 'chest', count: 1 }, { item: 'furnace', count: 1 }, { item: 'wooden_pickaxe', count: 1 }], selectedSlot: 0 },
       }],
     })
     fixture.sent.length = 0
@@ -4483,7 +4678,7 @@ describe('multiplayer server authoritative state', () => {
 
     expect(fixture.persisted.at(-1)).toMatchObject({
       revision: 7,
-      inventories: [{ player: 'alice', state: { slots: [null, null] } }],
+      inventories: [{ player: 'alice', state: { slots: [null, null, { item: 'wooden_pickaxe', count: 1 }] } }],
       containers: [{ containerId: 'overworld:1,64,0', kind: 'chest', slots: Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null) }],
       furnaces: [{
         furnaceId: '["world-1",2,64,0]',
@@ -4508,6 +4703,14 @@ describe('multiplayer server authoritative state', () => {
       }),
     ]))
 
+    expect(fixture.receive({
+      _tag: 'PlayerInventoryCommand',
+      commandId: commandId('select-pickaxe'),
+      player: playerId('alice'),
+      world: worldId('world-1'),
+      expectedRevision: 7,
+      action: { _tag: 'select-slot', slot: 2 },
+    }).accepted).toBe(true)
     fixture.sent.length = 0
     expect(fixture.receive({
       _tag: 'BlockBreak',
@@ -4523,15 +4726,15 @@ describe('multiplayer server authoritative state', () => {
     }).accepted).toBe(true)
 
     expect(fixture.persisted.at(-1)).toMatchObject({
-      revision: 9,
+      revision: 10,
       containers: [],
       furnaces: [],
     })
     expect(messages(fixture.sent)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 8, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'chest', count: 1 } }) }),
-      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 9, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'furnace', count: 1 } }) }),
-      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 8, containers: [] }),
-      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 9, containers: [], furnaces: [] }),
+      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 9, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'chest', count: 1 } }) }),
+      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 10, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'furnace', count: 1 } }) }),
+      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 9, containers: [] }),
+      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 10, containers: [], furnaces: [] }),
     ]))
   })
 

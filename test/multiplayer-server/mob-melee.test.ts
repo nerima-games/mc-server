@@ -1,4 +1,4 @@
-import type { ItemType } from '@nerima-games/mc-kernel'
+import { EnchantmentLevel, type ItemType } from '@nerima-games/mc-kernel'
 import { CommandId, decodeFrame, encodeFrame, EntityId, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
 import type { EnchantedItem } from '@nerima-games/mx-gameplay'
 import { Result } from 'effect'
@@ -143,7 +143,7 @@ describe('melee damage to a mob', () => {
     ['bane_of_arthropods', 'spider', 19.5],
     ['bane_of_arthropods', 'zombie', 7],
   ] as const)('adds %s V against a %s: %d', (id, kind, damage) => {
-    const f = fixture({ held: { ...diamondSword, enchantments: [{ id, level: 5 }] }, kind })
+    const f = fixture({ held: { ...diamondSword, enchantments: [{ id, level: EnchantmentLevel(5) }] }, kind })
 
     expect(f.attack().accepted).toBe(true)
 
@@ -190,7 +190,7 @@ describe('melee damage to a mob', () => {
 
 describe('melee wear from a blow to a mob', () => {
   it('wears the weapon by one and tells the players', () => {
-    const f = fixture({ held: { ...diamondSword, enchantments: [{ id: 'sharpness', level: 1 }] } })
+    const f = fixture({ held: { ...diamondSword, enchantments: [{ id: 'sharpness', level: EnchantmentLevel(1) }] } })
 
     expect(f.attack().accepted).toBe(true)
 
