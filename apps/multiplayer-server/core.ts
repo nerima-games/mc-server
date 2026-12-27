@@ -1627,19 +1627,34 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       output: { ...offer.output },
     })),
   }))
-  const commandResults = new Map<string, {
+  const commandResultLimit = 1_024
+  const resultCache = <T>() => {
+    const players = new Map<PlayerId, Map<string, T>>()
+    return {
+      get: (player: PlayerId, key: string): T | undefined => players.get(player)?.get(key),
+      set: (player: PlayerId, key: string, value: T): void => {
+        let entries = players.get(player)
+        if (entries === undefined) {
+          entries = new Map<string, T>()
+          players.set(player, entries)
+        }
+        entries.set(key, value)
+        if (entries.size > commandResultLimit) {
+          const oldest = entries.keys().next().value
+          if (oldest !== undefined) entries.delete(oldest)
+        }
+      },
+    }
+  }
+  const commandResults = resultCache<{
     readonly fingerprint: string
     readonly result: AuthoritativeCommandResult
   }>()
-  const commandResultLimit = 1_024
   const commandResultKey = (message: AuthoritativeCommand): string =>
     `${String(message.player)}\0${String(message.commandId)}`
   const commandFingerprint = (message: AuthoritativeCommand): string => JSON.stringify(message)
   const cacheCommandResult = (message: AuthoritativeCommand, result: AuthoritativeCommandResult): void => {
-    commandResults.set(commandResultKey(message), { fingerprint: commandFingerprint(message), result })
-    if (commandResults.size <= commandResultLimit) return
-    const oldestKey = commandResults.keys().next().value
-    if (oldestKey !== undefined) commandResults.delete(oldestKey)
+    commandResults.set(message.player, commandResultKey(message), { fingerprint: commandFingerprint(message), result })
   }
   let revision = options.initialState?.revision ?? 0
   let timeTickRemainderMs = 0
@@ -1653,52 +1668,38 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const thrownItems = new Set((options.initialState?.thrownItems ?? []).filter((id) => entities.has(id)))
   let witherRevision = options.initialState?.witherRevision ?? 0
   let witherState: WitherRuntimeState = restoreWitherRuntime(options.initialState?.wither)
-  const witherCommandResults = new Map<string, Extract<WitherWireMessage, { readonly _tag: 'WitherCommandResult' }>>()
+  const witherCommandResults = resultCache<Extract<WitherWireMessage, { readonly _tag: 'WitherCommandResult' }>>()
   let enderDragonRevision = options.initialState?.enderDragonRevision ?? 0
   let enderDragonCommandFloor = enderDragonRevision
   let enderDragonState = decodeEnderDragonEncounterSnapshot(options.initialState?.enderDragon) ?? initialEnderDragonEncounter()
-  const enderDragonCommandResults = new Map<string, Extract<EnderDragonWireMessage, { readonly _tag: 'EnderDragonCommandResult' }>>()
-  const playerDamageResults = new Map<string, Readonly<{
+  const enderDragonCommandResults = resultCache<Extract<EnderDragonWireMessage, { readonly _tag: 'EnderDragonCommandResult' }>>()
+  const playerDamageResults = resultCache<Readonly<{
     fingerprint: string
     result: PlayerDamageCommandResult
   }>>()
-  const craftingResults = new Map<string, Readonly<{ fingerprint: string; result: CraftingCommandResult }>>()
-  const brewingResults = new Map<string, Readonly<{ fingerprint: string; result: BrewingCommandResult | DrinkPotionResult }>>()
-  const anvilResults = new Map<string, Readonly<{ fingerprint: string; result: AnvilCommandResult }>>()
-  const enchantingResults = new Map<string, Readonly<{ fingerprint: string; result: EnchantingCommandResult }>>()
+  const craftingResults = resultCache<Readonly<{ fingerprint: string; result: CraftingCommandResult }>>()
+  const brewingResults = resultCache<Readonly<{ fingerprint: string; result: BrewingCommandResult | DrinkPotionResult }>>()
+  const anvilResults = resultCache<Readonly<{ fingerprint: string; result: AnvilCommandResult }>>()
+  const enchantingResults = resultCache<Readonly<{ fingerprint: string; result: EnchantingCommandResult }>>()
   const cachePlayerDamageResult = (
+    player: PlayerId,
     key: string,
     fingerprint: string,
     result: PlayerDamageCommandResult,
   ): void => {
-    playerDamageResults.set(key, { fingerprint, result })
-    if (playerDamageResults.size <= commandResultLimit) return
-    const oldestKey = playerDamageResults.keys().next().value
-    if (oldestKey !== undefined) playerDamageResults.delete(oldestKey)
+    playerDamageResults.set(player, key, { fingerprint, result })
   }
-  const cacheCraftingResult = (key: string, fingerprint: string, result: CraftingCommandResult): void => {
-    craftingResults.set(key, { fingerprint, result })
-    if (craftingResults.size <= commandResultLimit) return
-    const oldestKey = craftingResults.keys().next().value
-    if (oldestKey !== undefined) craftingResults.delete(oldestKey)
+  const cacheCraftingResult = (player: PlayerId, key: string, fingerprint: string, result: CraftingCommandResult): void => {
+    craftingResults.set(player, key, { fingerprint, result })
   }
-  const cacheBrewingResult = (key: string, fingerprint: string, result: BrewingCommandResult | DrinkPotionResult): void => {
-    brewingResults.set(key, { fingerprint, result })
-    if (brewingResults.size <= commandResultLimit) return
-    const oldestKey = brewingResults.keys().next().value
-    if (oldestKey !== undefined) brewingResults.delete(oldestKey)
+  const cacheBrewingResult = (player: PlayerId, key: string, fingerprint: string, result: BrewingCommandResult | DrinkPotionResult): void => {
+    brewingResults.set(player, key, { fingerprint, result })
   }
-  const cacheAnvilResult = (key: string, fingerprint: string, result: AnvilCommandResult): void => {
-    anvilResults.set(key, { fingerprint, result })
-    if (anvilResults.size <= commandResultLimit) return
-    const oldestKey = anvilResults.keys().next().value
-    if (oldestKey !== undefined) anvilResults.delete(oldestKey)
+  const cacheAnvilResult = (player: PlayerId, key: string, fingerprint: string, result: AnvilCommandResult): void => {
+    anvilResults.set(player, key, { fingerprint, result })
   }
-  const cacheEnchantingResult = (key: string, fingerprint: string, result: EnchantingCommandResult): void => {
-    enchantingResults.set(key, { fingerprint, result })
-    if (enchantingResults.size <= commandResultLimit) return
-    const oldestKey = enchantingResults.keys().next().value
-    if (oldestKey !== undefined) enchantingResults.delete(oldestKey)
+  const cacheEnchantingResult = (player: PlayerId, key: string, fingerprint: string, result: EnchantingCommandResult): void => {
+    enchantingResults.set(player, key, { fingerprint, result })
   }
   const lastWitherAttackMs = new Map<PlayerId, number>()
   const lastEnderDragonAttackMs = new Map<PlayerId, number>()
@@ -4166,7 +4167,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   }
 
   const handleCommand = (clientId: ClientId, client: ConnectedClient, message: AuthoritativeCommand): ReceiveResult => {
-    const cached = commandResults.get(commandResultKey(message))
+    if (message.player !== client.playerId) {
+      return rejectCommand(client, message, 'unauthorized-player', false)
+    }
+    const cached = commandResults.get(message.player, commandResultKey(message))
     if (cached !== undefined) {
       if (cached.fingerprint !== commandFingerprint(message)) {
         return rejectCommand(client, message, 'invalid-command', false)
@@ -4175,9 +4179,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       return cached.result._tag === 'AuthoritativeCommandAccepted'
         ? { accepted: true, message }
         : { accepted: false, reason: receiveReasonForRejection(cached.result.reason) }
-    }
-    if (message.player !== client.playerId) {
-      return rejectCommand(client, message, 'unauthorized-player')
     }
     if (message.world !== worldId) {
       return rejectCommand(client, message, 'unauthorized-player', false, 'wrong-world')
@@ -4444,10 +4445,11 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const craftingMessage = decodeCraftingWireMessage(frame)
     if (craftingMessage?._tag === 'CraftingCommand') {
       if (client.playerId === null) return { accepted: false, reason: 'join-required' }
+      const cachePlayer = client.playerId
       const command = craftingMessage
       const resultKey = craftingResultKey(client.playerId, command.commandId)
       const fingerprint = craftingFingerprint(command)
-      const cached = craftingResults.get(resultKey)
+      const cached = craftingResults.get(cachePlayer, resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
         sendCrafting(client, cached.result)
@@ -4459,7 +4461,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         failure?: MultiplayerServerCoreFailure,
       ): ReceiveResult => {
         const result: CraftingCommandResult = { _tag: 'CraftingCommandResult', commandId: command.commandId, accepted: false, revision, reason }
-        if (failure === undefined) cacheCraftingResult(resultKey, fingerprint, result)
+        if (failure === undefined) cacheCraftingResult(cachePlayer, resultKey, fingerprint, result)
         sendCrafting(client, result)
         return failure === undefined
           ? { accepted: false, reason: receiveReason }
@@ -4523,7 +4525,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       inventory.slots.splice(0, inventory.slots.length, ...outcome.inventory.slots.map((slot) => slot === undefined ? null : { item: slot.item, count: slot.count }))
       inventory.durability.splice(0, inventory.durability.length, ...outcome.inventory.slots.map((slot, index) => slot !== undefined && oldSlots[index]?.item === slot.item ? oldDurability[index] ?? null : null))
       const result: CraftingCommandResult = { _tag: 'CraftingCommandResult', commandId: command.commandId, accepted: true, revision }
-      cacheCraftingResult(resultKey, fingerprint, result)
+      cacheCraftingResult(cachePlayer, resultKey, fingerprint, result)
       notifyStateChanged()
       broadcast({ _tag: 'PlayerInventoryDelta', world: presence.world, revision, player: client.playerId, state: inventorySnapshot(inventory) })
       sendCrafting(client, result)
@@ -4536,7 +4538,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const playerId = client.playerId
       const resultKey = anvilResultKey(playerId, command.commandId)
       const fingerprint = anvilFingerprint(command)
-      const cached = anvilResults.get(resultKey)
+      const cached = anvilResults.get(playerId, resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
         sendAnvil(client, cached.result)
@@ -4550,7 +4552,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         failure?: MultiplayerServerCoreFailure,
       ): ReceiveResult => {
         const result: AnvilCommandResult = { _tag: 'AnvilCommandResult', commandId: command.commandId, accepted: false, revision, reason }
-        if (failure === undefined) cacheAnvilResult(resultKey, fingerprint, result)
+        if (failure === undefined) cacheAnvilResult(playerId, resultKey, fingerprint, result)
         sendAnvil(client, result)
         return failure === undefined
           ? { accepted: false, reason: receiveReason }
@@ -4638,7 +4640,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         enchantment: outputEnchantment ?? null,
       })
       const result: AnvilCommandResult = { _tag: 'AnvilCommandResult', commandId: command.commandId, accepted: true, revision }
-      cacheAnvilResult(resultKey, fingerprint, result)
+      cacheAnvilResult(playerId, resultKey, fingerprint, result)
       notifyStateChanged()
       broadcast({ _tag: 'PlayerInventoryDelta', world: presence.world, revision, player: playerId, state: inventorySnapshot(inventory) })
       broadcast({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player: playerId, state: vitalsSnapshot(playerVitals) })
@@ -4654,7 +4656,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const playerId = client.playerId
       const resultKey = enchantingResultKey(playerId, command.commandId)
       const fingerprint = enchantingFingerprint(command)
-      const cached = enchantingResults.get(resultKey)
+      const cached = enchantingResults.get(playerId, resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
         sendEnchanting(client, cached.result)
@@ -4668,7 +4670,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         failure?: MultiplayerServerCoreFailure,
       ): ReceiveResult => {
         const result: EnchantingCommandResult = { _tag: 'EnchantingCommandResult', commandId: command.commandId, accepted: false, revision, reason }
-        if (failure === undefined) cacheEnchantingResult(resultKey, fingerprint, result)
+        if (failure === undefined) cacheEnchantingResult(playerId, resultKey, fingerprint, result)
         sendEnchanting(client, result)
         return failure === undefined
           ? { accepted: false, reason: receiveReason }
@@ -4756,7 +4758,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       // revisionAfter(1) succeeded before the lapis was consumed, and nothing has advanced the revision since.
       Result.getOrThrow(advanceRevision())
       const result: EnchantingCommandResult = { _tag: 'EnchantingCommandResult', commandId: command.commandId, accepted: true, revision }
-      cacheEnchantingResult(resultKey, fingerprint, result)
+      cacheEnchantingResult(playerId, resultKey, fingerprint, result)
       notifyStateChanged()
       broadcast({ _tag: 'PlayerInventoryDelta', world: presence.world, revision, player: playerId, state: inventorySnapshot(inventory) })
       broadcast({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player: playerId, state: vitalsSnapshot(playerVitals) })
@@ -4767,10 +4769,11 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const playerDamageMessage = decodePlayerDamageWireMessage(frame)
     if (playerDamageMessage?._tag === 'PlayerDamageCommand') {
       if (client.playerId === null) return { accepted: false, reason: 'join-required' }
+      const cachePlayer = client.playerId
       const command: PlayerDamageCommand = playerDamageMessage
       const resultKey = playerDamageResultKey(client.playerId, command.commandId)
       const fingerprint = playerDamageFingerprint(command)
-      const cached = playerDamageResults.get(resultKey)
+      const cached = playerDamageResults.get(cachePlayer, resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
         sendPlayerDamage(client, cached.result)
@@ -4790,7 +4793,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           revision,
           reason,
         }
-        if (failure === undefined) cachePlayerDamageResult(resultKey, fingerprint, result)
+        if (failure === undefined) cachePlayerDamageResult(cachePlayer, resultKey, fingerprint, result)
         sendPlayerDamage(client, result)
         return failure === undefined
           ? { accepted: false, reason: receiveReason }
@@ -4819,7 +4822,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         accepted: true,
         revision,
       }
-      cachePlayerDamageResult(resultKey, fingerprint, result)
+      cachePlayerDamageResult(cachePlayer, resultKey, fingerprint, result)
       const deltas = [
         ...applyPlayerDeaths(wasAlive && playerVitals.health <= 0 ? [client.playerId] : [], revision),
         {
@@ -4838,10 +4841,11 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const witherMessage = decodeWitherWireMessage(frame)
     if (witherMessage?._tag === 'WitherCommand') {
       if (client.playerId === null) return { accepted: false, reason: 'join-required' }
+      const cachePlayer = client.playerId
       const command = witherMessage.command
       if (command.actor !== client.playerId) return { accepted: false, reason: 'identity-spoof' }
       const resultKey = `${String(command.actor)}\u0000${command.requestId}`
-      const cachedResult = witherCommandResults.get(resultKey)
+      const cachedResult = witherCommandResults.get(cachePlayer, resultKey)
       if (cachedResult !== undefined) {
         sendWither(client, cachedResult)
         return cachedResult.accepted
@@ -4850,7 +4854,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       const rejectWither = (reason: 'stale-revision' | 'invalid-command'): ReceiveResult => {
         const result = { _tag: 'WitherCommandResult', requestId: command.requestId, accepted: false, revision: witherRevision, reason } as const
-        witherCommandResults.set(resultKey, result)
+        witherCommandResults.set(cachePlayer, resultKey, result)
         sendWither(client, result)
         return { accepted: false, reason: 'invalid-command' }
       }
@@ -4954,7 +4958,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       witherRevision = nextWitherRevision.success
       notifyStateChanged()
       const acceptedResult = { _tag: 'WitherCommandResult', requestId: command.requestId, accepted: true, revision: witherRevision } as const
-      witherCommandResults.set(resultKey, acceptedResult)
+      witherCommandResults.set(cachePlayer, resultKey, acceptedResult)
       sendWither(client, acceptedResult)
       broadcastWither(witherSnapshot())
       return { accepted: true, message: witherMessage }
@@ -4962,11 +4966,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const enderDragonMessage = decodeEnderDragonWireMessage(frame)
     if (enderDragonMessage?._tag === 'EnderDragonCommand') {
       if (client.playerId === null) return { accepted: false, reason: 'join-required' }
+      const cachePlayer = client.playerId
       const command = enderDragonMessage.command
       if (command.actor !== client.playerId) return { accepted: false, reason: 'identity-spoof' }
       if (dimension !== 'end') return { accepted: false, reason: 'wrong-world' }
       const resultKey = `${String(command.actor)}\u0000${command.requestId}`
-      const cachedResult = enderDragonCommandResults.get(resultKey)
+      const cachedResult = enderDragonCommandResults.get(cachePlayer, resultKey)
       if (cachedResult !== undefined) {
         sendEnderDragon(client, cachedResult)
         return cachedResult.accepted
@@ -4975,7 +4980,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       const rejectEnderDragon = (reason: 'stale-revision' | 'invalid-command'): ReceiveResult => {
         const result = { _tag: 'EnderDragonCommandResult', requestId: command.requestId, accepted: false, revision: enderDragonRevision, reason } as const
-        enderDragonCommandResults.set(resultKey, result)
+        enderDragonCommandResults.set(cachePlayer, resultKey, result)
         sendEnderDragon(client, result)
         return { accepted: false, reason: 'invalid-command' }
       }
@@ -5044,7 +5049,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       enderDragonCommandFloor = enderDragonRevision
       notifyStateChanged()
       const acceptedResult = { _tag: 'EnderDragonCommandResult', requestId: command.requestId, accepted: true, revision: enderDragonRevision } as const
-      enderDragonCommandResults.set(resultKey, acceptedResult)
+      enderDragonCommandResults.set(cachePlayer, resultKey, acceptedResult)
       sendEnderDragon(client, acceptedResult)
       broadcastEnderDragon(enderDragonSnapshot())
       return { accepted: true, message: enderDragonMessage }
@@ -5086,7 +5091,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const playerId = client.playerId
       const resultKey = brewingResultKey(playerId, message.commandId)
       const fingerprint = brewingFingerprint(message)
-      const cached = brewingResults.get(resultKey)
+      const cached = brewingResults.get(playerId, resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
         if (cached.result._tag !== 'DrinkPotionCommandAccepted' && cached.result._tag !== 'DrinkPotionCommandRejected') return { accepted: false, reason: 'invalid-command' }
@@ -5104,7 +5109,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const result: DrinkPotionResult = { _tag: 'DrinkPotionCommandRejected', commandId: message.commandId, revision, reason }
         const encoded = encodeBrewing(result)
         if (Result.isFailure(encoded)) return { accepted: false, reason: 'invalid-command', failure: encoded.failure }
-        if (failure === undefined) cacheBrewingResult(resultKey, fingerprint, result)
+        if (failure === undefined) cacheBrewingResult(playerId, resultKey, fingerprint, result)
         client.send(encoded.success)
         return failure === undefined ? { accepted: false, reason: receiveReason } : { accepted: false, reason: receiveReason, failure }
       }
@@ -5161,7 +5166,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       broadcastFrame(inventoryFrame.success)
       for (const encoded of effectsFrames) broadcastFrame(encoded)
       for (const encoded of encodedVitals.success) broadcastFrame(encoded)
-      cacheBrewingResult(resultKey, fingerprint, result)
+      cacheBrewingResult(playerId, resultKey, fingerprint, result)
       client.send(resultFrame.success)
       return { accepted: true, message }
     }
@@ -5172,7 +5177,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const playerId = client.playerId
       const resultKey = brewingResultKey(playerId, command.commandId)
       const fingerprint = brewingFingerprint(command)
-      const cached = brewingResults.get(resultKey)
+      const cached = brewingResults.get(playerId, resultKey)
       if (cached !== undefined) {
         if (cached.fingerprint !== fingerprint) return { accepted: false, reason: 'invalid-command' }
         if (cached.result._tag !== 'BrewingCommandAccepted' && cached.result._tag !== 'BrewingCommandRejected') return { accepted: false, reason: 'invalid-command' }
@@ -5190,7 +5195,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const result: BrewingCommandResult = { _tag: 'BrewingCommandRejected', commandId: command.commandId, revision, reason }
         const encoded = encodeBrewing(result)
         if (Result.isFailure(encoded)) return { accepted: false, reason: 'invalid-command', failure: encoded.failure }
-        if (failure === undefined) cacheBrewingResult(resultKey, fingerprint, result)
+        if (failure === undefined) cacheBrewingResult(playerId, resultKey, fingerprint, result)
         client.send(encoded.success)
         return failure === undefined ? { accepted: false, reason: receiveReason } : { accepted: false, reason: receiveReason, failure }
       }
@@ -5256,7 +5261,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       } else {
         client.send(deltaFrame.success)
       }
-      cacheBrewingResult(resultKey, fingerprint, result)
+      cacheBrewingResult(playerId, resultKey, fingerprint, result)
       client.send(resultFrame.success)
       return { accepted: true, message }
     }
