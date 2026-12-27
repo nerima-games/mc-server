@@ -298,7 +298,7 @@ describe('multiplayer server authoritative state', () => {
       vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 20, experience: 0 } }],
       entities: [
         { _tag: 'arrow', entityId: entityId('overlap-arrow'), at: { x: 0, y: 65, z: 0 }, velocity: { x: 0, y: 0, z: -60 }, damage: 2, owner: null, ageTicks: 0 },
-        { _tag: 'living', entityId: entityId('overlap-zombie'), entityType: 'zombie', at: { x: 0, y: 64, z: -4.2 }, health: 20, maxHealth: 20 },
+        { _tag: 'living', entityId: entityId('overlap-zombie'), entityType: 'zombie', at: { x: 0, y: 64, z: -4.2 }, health: 20, maxHealth: 20, mobState: { attackCooldownSecs: 1, motionPhase: 0, provoked: false } },
       ],
     }, { x: 0, y: 64, z: -4 })
 
