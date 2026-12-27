@@ -3309,8 +3309,10 @@ describe('multiplayer server authoritative state', () => {
         { type: 'poison', remainingSecs: 1.25, pulseClockSecs: 0, amplifier: 0 },
       ] } }],
     })
-    expect(Result.isSuccess(fixture.server.tick(3_000))).toBe(true)
-    expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(19)
+    fixture.sent.length = 0
+    expect(Result.isSuccess(fixture.server.tick(120_000))).toBe(true)
+    const poisonVitals = messages(fixture.sent).find((message) => message._tag === 'PlayerVitalsDelta')
+    expect(poisonVitals?.state.health).toBe(19)
   })
 
   it('rejects a consumable without a food definition without changing its state', () => {
