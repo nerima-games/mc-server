@@ -438,6 +438,21 @@ describe('authoritative sleep network adapter', () => {
     })
   })
 
+  it('does not reserve a request ID for an unauthenticated actor', () => {
+    const authority = makeAuthority(snapshot(actor(alice, 'a'), actor(bob, 'b')), options())
+    expect(authority.execute(command(bob, 'a', 'shared', 0), context)).toMatchObject({ reason: 'session-mismatch' })
+    expect(authority.execute(command(alice, 'a', 'shared', 0), context)).toMatchObject({ accepted: true })
+  })
+
+  it('evicts the oldest authenticated request after 1024 entries', () => {
+    const authority = makeAuthority(snapshot({ ...actor(alice, 'a'), health: 0 }), options())
+    for (let index = 0; index <= 1024; index += 1) {
+      expect(authority.execute(command(alice, 'a', String(index), 0), context)).toMatchObject({ reason: 'actor-dead' })
+    }
+    expect(authority.execute(command(alice, 'a', '1', 0), context)).toMatchObject({ reason: 'duplicate-request' })
+    expect(authority.execute(command(alice, 'a', '0', 0), context)).toMatchObject({ reason: 'actor-dead' })
+  })
+
   it('applies sleeper changes and ignores events older than the client revision', () => {
     const sleeping = { dimension: 'overworld', bed }
     const started = applySleepEvents(initialSleepClientState(), 1, [
