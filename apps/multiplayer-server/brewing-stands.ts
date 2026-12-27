@@ -50,13 +50,19 @@ export const statusEffectsToWire = (state: StatusEffectState): Result.Result<Sta
       case 'speed':
       case 'hunger':
       case 'nausea':
+      case 'absorption':
+      case 'resistance':
+      case 'fire_resistance':
         effects.push({ type: effect.type, amplifier: effect.amplifier, remainingSecs: effect.remainingSecs, pulseClockSecs: effect.pulseClockSecs })
         break
       default:
         return Result.fail({ _tag: 'UnsupportedVisibleStatusEffect', type: effect.type })
     }
   }
-  return Result.succeed({ effects })
+  return Result.succeed({
+    ...(state.absorptionHealthPoints === undefined ? {} : { absorptionHealthPoints: state.absorptionHealthPoints }),
+    effects,
+  })
 }
 
 export type StatusEffectsValidationFailure = Readonly<{ _tag: 'StatusEffectsValidationFailure'; fieldPath: 'statusEffects'; reason: string }>

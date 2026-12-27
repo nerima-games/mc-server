@@ -27,7 +27,7 @@ const frame = (message: NetworkMessage): WireText => Result.getOrThrow(encodeFra
 const messages = (frames: ReadonlyArray<WireText>): ReadonlyArray<NetworkMessage> =>
   frames.map((wire) => Result.getOrThrow(decodeFrame(wire, replicatedOwners)))
 
-const visibleTypes: ReadonlyArray<StatusEffectType> = ['poison', 'regeneration', 'speed', 'hunger', 'nausea']
+const visibleTypes: ReadonlyArray<StatusEffectType> = ['poison', 'regeneration', 'speed', 'hunger', 'nausea', 'resistance', 'fire_resistance']
 
 describe('visible status-effect wire state', () => {
   it.each(visibleTypes)('projects the visible %s fields without mutating authoritative state', (type) => {
@@ -35,6 +35,15 @@ describe('visible status-effect wire state', () => {
     const before = structuredClone(state)
     expect(statusEffectsToWire(state)).toEqual(Result.succeed({ effects: [{ type, remainingSecs: 12, pulseClockSecs: 0, amplifier: 2 }] }))
     expect(state).toEqual(before)
+  })
+
+  it('preserves the remaining absorption health in the wire projection', () => {
+    const initial = Result.getOrThrow(applyStatusEffect(emptyStatusEffectState(), { type: 'absorption', durationSecs: 12, amplifier: 2 })).state
+    const state = { ...initial, absorptionHealthPoints: 3.5 }
+    expect(statusEffectsToWire(state)).toEqual(Result.succeed({
+      absorptionHealthPoints: 3.5,
+      effects: [{ type: 'absorption', remainingSecs: 12, pulseClockSecs: 0, amplifier: 2 }],
+    }))
   })
 
   it('returns the validated authoritative copy and its visible wire projection together', () => {
