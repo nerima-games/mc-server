@@ -160,7 +160,10 @@ describe('visible status-effect wire state', () => {
       player,
       world: 'world-1',
       revision: 5,
-      state: { effects: [{ type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1 }] },
+      state: { absorptionHealthPoints: 4, effects: [
+        { type: 'absorption', remainingSecs: 120, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1 },
+      ] },
     }])
     sent.length = 0
 
@@ -176,7 +179,8 @@ describe('visible status-effect wire state', () => {
     expect(persisted.at(-1)?.statusEffects).toEqual([{
       player,
       state: {
-        effects: [{
+        absorptionHealthPoints: 4,
+        effects: [{ type: 'absorption', remainingSecs: 120, pulseClockSecs: 0, amplifier: 0 }, {
           type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1,
           hiddenEffects: [{ remainingSecs: 45, pulseClockSecs: 0, amplifier: 0 }],
         }],
@@ -187,14 +191,18 @@ describe('visible status-effect wire state', () => {
       player,
       world: 'world-1',
       revision: 6,
-      state: { effects: [{ type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1 }] },
+      state: { absorptionHealthPoints: 4, effects: [
+        { type: 'absorption', remainingSecs: 120, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1 },
+      ] },
     }])
 
     expect(server.tick(4_000)).toEqual(Result.succeed({ refusals: [] }))
     expect(persisted.at(-1)?.statusEffects).toEqual([{
       player,
       state: {
-        effects: [{
+        absorptionHealthPoints: 4,
+        effects: [{ type: 'absorption', remainingSecs: 116, pulseClockSecs: 0, amplifier: 0 }, {
           type: 'regeneration', remainingSecs: 1, pulseClockSecs: 0.25, amplifier: 1,
           hiddenEffects: [{ remainingSecs: 41, pulseClockSecs: 1.5, amplifier: 0 }],
         }],
@@ -203,7 +211,10 @@ describe('visible status-effect wire state', () => {
     sent.length = 0
 
     expect(server.tick(1_000)).toEqual(Result.succeed({ refusals: [] }))
-    const resumed = { effects: [{ type: 'regeneration', remainingSecs: 40, pulseClockSecs: 0, amplifier: 0 }] }
+    const resumed = { absorptionHealthPoints: 4, effects: [
+      { type: 'absorption', remainingSecs: 115, pulseClockSecs: 0, amplifier: 0 },
+      { type: 'regeneration', remainingSecs: 40, pulseClockSecs: 0, amplifier: 0 },
+    ] }
     expect(persisted.at(-1)?.statusEffects).toEqual([{ player, state: resumed }])
     const deltas = messages(sent).filter((message) => message._tag === 'PlayerStatusEffectsDelta')
     expect(deltas).toEqual([{

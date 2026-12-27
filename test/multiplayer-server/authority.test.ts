@@ -3193,9 +3193,9 @@ describe('multiplayer server authoritative state', () => {
   })
 
   it.each([
-    ['golden_apple', 5],
-    ['enchanted_golden_apple', 20],
-  ] as const)('applies and saves representable effects of %s', (item, remainingSecs) => {
+    ['golden_apple', 5, 0, 4],
+    ['enchanted_golden_apple', 20, 3, 16],
+  ] as const)('applies and saves effects of %s', (item, remainingSecs, absorptionAmplifier, absorptionHealthPoints) => {
     const state = initialState()
     const fixture = makeFixture({
       ...state,
@@ -3215,10 +3215,18 @@ describe('multiplayer server authoritative state', () => {
     }).accepted).toBe(true)
     const effects = messages(fixture.sent).find((message) => message._tag === 'PlayerStatusEffectsDelta')
     const regeneration = { type: 'regeneration', remainingSecs, pulseClockSecs: 0, amplifier: 1 }
+    const absorption = { type: 'absorption', remainingSecs: 120, pulseClockSecs: 0, amplifier: absorptionAmplifier }
+    const protection = item === 'enchanted_golden_apple'
+      ? [
+          { type: 'fire_resistance', remainingSecs: 300, pulseClockSecs: 0, amplifier: 0 },
+          { type: 'resistance', remainingSecs: 300, pulseClockSecs: 0, amplifier: 0 },
+        ]
+      : []
+    const stateAfter = { absorptionHealthPoints, effects: [absorption, ...protection.slice(0, 1), regeneration, ...protection.slice(1)] }
     expect(effects).toEqual({
-      _tag: 'PlayerStatusEffectsDelta', world: 'world-1', revision: 5, player: 'alice', state: { effects: [regeneration] },
+      _tag: 'PlayerStatusEffectsDelta', world: 'world-1', revision: 5, player: 'alice', state: stateAfter,
     })
-    expect(fixture.persisted.at(-1)?.statusEffects).toEqual([{ player: 'alice', state: { effects: [regeneration] } }])
+    expect(fixture.persisted.at(-1)?.statusEffects).toEqual([{ player: 'alice', state: stateAfter }])
   })
 
   it('rejects a consumable without a food definition without changing its state', () => {
