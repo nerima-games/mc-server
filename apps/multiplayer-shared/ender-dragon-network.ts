@@ -33,7 +33,7 @@ const isIdentifier = (value: unknown): value is string =>
 const isRevision = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 export const encodeEnderDragonCommand = (command: EnderDragonCommand): WireText =>
-  JSON.stringify({ _tag: 'EnderDragonCommand', command }) as WireText
+  JSON.stringify({ _tag: 'EnderDragonCommand', command })
 
 export const decodeEnderDragonWireMessage = (wire: WireText): EnderDragonWireMessage | undefined => {
   if (wire.length > ENDER_DRAGON_MAX_WIRE_LENGTH) return undefined

@@ -38,10 +38,12 @@ const decodeClaims = (source: string, path: string): Map<string, Buffer> => {
   }
 
   const entries = Object.entries(record['players'])
-  if (entries.some(([player, hash]) => player.length === 0 || typeof hash !== 'string' || !SHA256_HEX.test(hash))) {
-    throw invalidClaimsFile(path)
+  const claims = new Map<string, Buffer>()
+  for (const [player, hash] of entries) {
+    if (player.length === 0 || typeof hash !== 'string' || !SHA256_HEX.test(hash)) throw invalidClaimsFile(path)
+    claims.set(player, Buffer.from(hash, 'hex'))
   }
-  return new Map(entries.map(([player, hash]) => [player, Buffer.from(hash as string, 'hex')] as const))
+  return claims
 }
 
 export const loadLegacyPlayerClaims = async (path: string): Promise<LegacyPlayerClaims> => {

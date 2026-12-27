@@ -1,5 +1,6 @@
 import {
   HungerAuthority,
+  EntityId,
   decodeFrame,
   createReplicatedOwnerRegistry,
   type ProtocolError,
@@ -858,7 +859,7 @@ const creeperWireState = (fuse: CreeperFuse, state: MobWireState): MobWireState 
 })
 
 const creeperDeltaTime = (elapsedSecs: number): Parameters<typeof stepCreeperFuse>[2] =>
-  elapsedSecs as Parameters<typeof stepCreeperFuse>[2]
+  DeltaTimeSecs(elapsedSecs)
 
 const mobExperienceReward = (kind: ReturnType<typeof supportedMobKind>): number => {
   if (kind === ZOMBIE_KIND) return ZOMBIE_XP_REWARD
@@ -939,6 +940,9 @@ const DEFAULT_INVENTORY_SLOTS = 36
 // Zero is the fixed no-Looting value; the brand constructor documents and enforces that invariant.
 const NO_LOOTING_LEVEL = Result.getOrThrow(EnchantmentLevel.result(0))
 const DEFAULT_VITALS: VitalsState = { health: 20, hunger: 20, experience: 0 }
+
+const makeEntityId = (value: string): AuthoritativeEntityState['entityId'] =>
+  Result.getOrThrow(Schema.decodeUnknownResult(EntityId)(value))
 // mx-gameplay treats a missing players-sleeping percentage as "every player"; parsing null cannot fail.
 const DEFAULT_SLEEP_RATIO = Result.getOrThrow(sleepRatio(null))
 
@@ -2229,11 +2233,14 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       !Array.isArray(parsed) ||
       parsed.length !== 4 ||
       parsed[0] !== worldId ||
+      typeof parsed[1] !== 'number' ||
+      typeof parsed[2] !== 'number' ||
+      typeof parsed[3] !== 'number' ||
       !Number.isSafeInteger(parsed[1]) ||
       !Number.isSafeInteger(parsed[2]) ||
       !Number.isSafeInteger(parsed[3])
     ) return null
-    const at = { x: parsed[1] as number, y: parsed[2] as number, z: parsed[3] as number }
+    const at = { x: parsed[1], y: parsed[2], z: parsed[3] }
     return isInBounds(at) && furnaceIdAt(at) === furnaceId ? at : null
   }
 
@@ -2343,7 +2350,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (Result.isFailure(reserved)) return Result.fail(reserved.failure)
     const entity: AuthoritativeEntityState = {
       _tag: 'item-drop',
-      entityId: `${kind}:${positionKey(at)}:drop:${String(reserved.success)}:${String(slot)}` as AuthoritativeEntityState['entityId'],
+      entityId: makeEntityId(`${kind}:${positionKey(at)}:drop:${String(reserved.success)}:${String(slot)}`),
       at: { x: at.x + 0.5, y: at.y + 0.5, z: at.z - 0.25 },
       stack: { ...wireContainerStack(source), item: source.item, count: 1 },
     }
@@ -2635,6 +2642,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     hungerPlayers.add(player)
   }
 
+  const playerVitalsSnapshot = (player: PlayerId): VitalsState => {
+    const state = vitals.get(player)
+    if (state === undefined) throw new Error('Missing player vitals')
+    return vitalsSnapshot(state)
+  }
+
   const hungerFailure = (failure: SurvivalHungerError): MultiplayerServerCoreFailure => ({ _tag: 'SurvivalHungerFailure', failure })
 
   /** The core revision after `steps` more advances, or RevisionExhausted when that is not a safe integer. */
@@ -2725,7 +2738,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (stack === null) continue
         const entity: AuthoritativeEntityState = {
           _tag: 'item-drop',
-          entityId: `player:${String(player)}:death:${String(nextRevision)}:${String(slot)}` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`player:${String(player)}:death:${String(nextRevision)}:${String(slot)}`),
           at: { ...presence.at },
           stack: { ...stack },
         }
@@ -2742,7 +2755,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (stack === null) continue
         const entity: AuthoritativeEntityState = {
           _tag: 'item-drop',
-          entityId: `player:${String(player)}:death:${String(nextRevision)}:equipment:${slot}` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`player:${String(player)}:death:${String(nextRevision)}:equipment:${slot}`),
           at: { ...presence.at },
           stack: { ...stack },
         }
@@ -2949,7 +2962,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const origin = { x: actor.at.x, y: actor.at.y + EYE_LEVEL_OFFSET, z: actor.at.z }
         const target = endPortalCenterForStronghold(site.value)
         const breaks = deterministicRoll(`${String(options.seed)}:${String(message.player)}:${String(message.commandId)}:eye-break`) < 0.2
-        const recoveryEntityId = `${String(message.player)}:eye:${String(message.commandId)}:recovery` as AuthoritativeEntityState['entityId']
+        const recoveryEntityId = makeEntityId(`${String(message.player)}:eye:${String(message.commandId)}:recovery`)
         if (!breaks) {
           const thrown = writePositions([{
             _tag: 'eye-of-ender-recovery',
@@ -3119,7 +3132,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const powerLevel = selectedMetadata.enchantment?.enchantments.find((enchantment) => enchantment.id === 'power')?.level
         const arrow: AuthoritativeEntityState = {
           _tag: 'arrow',
-          entityId: `${message.commandId}:arrow` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`${message.commandId}:arrow`),
           at: { x: actor.at.x, y: actor.at.y + 1.5, z: actor.at.z },
           velocity: {
             x: -Math.sin(actor.facing.yawRadians) * horizontal * speed,
@@ -3166,7 +3179,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (block.success !== 'tnt') return { accepted: false, reason: 'invalid-command' }
         const tnt: AuthoritativeEntityState = {
           _tag: 'primed-tnt',
-          entityId: `${message.commandId}:tnt` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`${message.commandId}:tnt`),
           at: { x: message.at.x + 0.5, y: message.at.y + 0.5, z: message.at.z + 0.5 },
           burnedSecs: 0,
           owner: message.player,
@@ -3460,7 +3473,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           ? null
           : {
               _tag: 'item-drop',
-              entityId: `${String(message.player)}:fishing:${String(message.commandId)}` as AuthoritativeEntityState['entityId'],
+              entityId: makeEntityId(`${String(message.player)}:fishing:${String(message.commandId)}`),
               at: { ...actor.at },
               stack: overflow,
             }
@@ -3535,7 +3548,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           : mobLoot(kind, (index) => `${String(options.seed)}:${String(message.player)}:${String(message.commandId)}:${String(entity.entityId)}:${String(index)}`)
             .map((stack, index): AuthoritativeEntityState => ({
               _tag: 'item-drop',
-              entityId: `${entity.entityId}:drop:${String(revision + 1)}:${String(index)}` as AuthoritativeEntityState['entityId'],
+              entityId: makeEntityId(`${entity.entityId}:drop:${String(revision + 1)}:${String(index)}`),
               at: entity.at,
               stack,
             }))
@@ -3761,7 +3774,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
 
         const entity: AuthoritativeEntityState = {
           _tag: 'vehicle',
-          entityId: `${String(message.player)}:vehicle:${String(message.commandId)}` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`${String(message.player)}:vehicle:${String(message.commandId)}`),
           vehicleType,
           at: { x: at.x + 0.5, y: at.y, z: at.z + 0.5 },
           occupant: null,
@@ -3862,7 +3875,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           if (inventory.slots[message.action.source] === null) inventory.durability[message.action.source] = null
           const entity: AuthoritativeEntityState = {
             _tag: 'item-drop',
-            entityId: `${String(message.player)}:drop:${String(message.commandId)}` as AuthoritativeEntityState['entityId'],
+            entityId: makeEntityId(`${String(message.player)}:drop:${String(message.commandId)}`),
             at: { ...actor.at },
             stack: durability === null
               ? { ...source, count: message.action.count }
@@ -4880,7 +4893,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (Result.isFailure(nextWitherRevision)) return rejectWitherCoreFailure(nextWitherRevision.failure)
       if (command._tag === 'SummonWither') {
         if (command.dimension !== worldId) return { accepted: false, reason: 'wrong-world' }
-        const actor = players.get(command.actor as PlayerId)
+        const actor = players.get(cachePlayer)
         const hasIntegerPosition = Number.isInteger(command.position.x)
           && Number.isInteger(command.position.y)
           && Number.isInteger(command.position.z)
@@ -4920,10 +4933,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         disturbFallingBlocks(summon.consumedBlocks)
         broadcastFrame(committed.success.frame)
       } else {
-        const actor = players.get(command.actor as PlayerId)
-        const actorVitals = vitals.get(command.actor as PlayerId)
+        const actor = players.get(cachePlayer)
+        const actorVitals = vitals.get(cachePlayer)
         const target = witherState.withers.find(({ id }) => id === command.id)
-        const lastAttackMs = lastWitherAttackMs.get(command.actor as PlayerId)
+        const lastAttackMs = lastWitherAttackMs.get(cachePlayer)
         if (command.kind !== 'melee' || command.amount <= 0 || actor === undefined || actorVitals === undefined
           || actorVitals.health <= 0 || target === undefined || actor.world !== target.dimension
           || target.dimension !== worldId || (lastAttackMs !== undefined && (options.now?.() ?? Date.now()) - lastAttackMs < WITHER_ATTACK_COOLDOWN_MS) || Math.hypot(
@@ -4938,7 +4951,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const death = damageResult.success.death
         const drop: AuthoritativeEntityState | undefined = death === undefined ? undefined : {
           _tag: 'item-drop',
-          entityId: `${command.id}:drop:${String(nextWitherRevision.success)}` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`${command.id}:drop:${String(nextWitherRevision.success)}`),
           at: death.drop.position,
           stack: { item: death.drop.item, count: death.drop.count },
         }
@@ -4951,7 +4964,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           Result.getOrThrow(advanceRevision())
           broadcast({ _tag: 'EntitySpawnDelta', world: worldId, revision, entity: drop })
         }
-        lastWitherAttackMs.set(command.actor as PlayerId, options.now?.() ?? Date.now())
+        lastWitherAttackMs.set(cachePlayer, options.now?.() ?? Date.now())
         // Damage changes health only, so every wither and skull keeps its stored, admitted position.
         Result.getOrThrow(writePositions([{ _tag: 'wither', state: damageResult.success.state }]))
       }
@@ -4985,9 +4998,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         return { accepted: false, reason: 'invalid-command' }
       }
       if (!acceptsExpectedRevision(command.expectedRevision, enderDragonCommandFloor, enderDragonRevision)) return rejectEnderDragon('stale-revision')
-      const actor = players.get(command.actor as PlayerId)
-      const actorVitals = vitals.get(command.actor as PlayerId)
-      const lastAttackMs = lastEnderDragonAttackMs.get(command.actor as PlayerId)
+      const actor = players.get(cachePlayer)
+      const actorVitals = vitals.get(cachePlayer)
+      const lastAttackMs = lastEnderDragonAttackMs.get(cachePlayer)
       const angle = enderDragonState.phaseTimerSecs * (enderDragonState.phase === 'charging' ? 1.4 : 0.35)
       const radius = enderDragonState.phase === 'perching' ? 4 : enderDragonState.phase === 'charging' ? 8 : 20
       const dragonAt = { x: Math.cos(angle) * radius, y: 72 + Math.sin(angle * 0.5) * 8, z: Math.sin(angle) * radius }
@@ -5019,19 +5032,19 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         if (Result.isFailure(committed)) return rejectEnderDragonFailure(committed.failure)
         portalDelta = committed.success
       }
-      lastEnderDragonAttackMs.set(command.actor as PlayerId, options.now?.() ?? Date.now())
+      lastEnderDragonAttackMs.set(cachePlayer, options.now?.() ?? Date.now())
       enderDragonState = damage.state
       // revisionAfter(revisionSteps) succeeded above, and each advancing event below advances the revision once.
       for (const event of damage.events) {
         if (event._tag === 'ExperienceRewarded') {
           actorVitals.experience += event.amount
           Result.getOrThrow(advanceRevision())
-          broadcast({ _tag: 'PlayerVitalsDelta', world: actor.world, revision, player: command.actor as PlayerId, state: vitalsSnapshot(actorVitals) })
+          broadcast({ _tag: 'PlayerVitalsDelta', world: actor.world, revision, player: cachePlayer, state: vitalsSnapshot(actorVitals) })
         }
         if (event._tag === 'DragonEggRewarded') {
           const drop: AuthoritativeEntityState = {
             _tag: 'item-drop',
-            entityId: `ender-dragon:egg:${String(nextEnderDragonRevision.success)}` as AuthoritativeEntityState['entityId'],
+            entityId: makeEntityId(`ender-dragon:egg:${String(nextEnderDragonRevision.success)}`),
             at: { x: 0, y: 65, z: 0 },
             stack: { item: event.item, count: event.count },
           }
@@ -5553,13 +5566,13 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         }
         const blockDrops = blockLootStacks.map((stack, index): AuthoritativeEntityState => ({
           _tag: 'item-drop',
-          entityId: `block:${positionKey(at)}:drop:${String(breakRevision)}:${String(index)}` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`block:${positionKey(at)}:drop:${String(breakRevision)}:${String(index)}`),
           at: { x: at.x + 0.5, y: at.y + 0.5, z: at.z + 0.5 },
           stack,
         }))
         const contentsDrops = storedStacks.map((stack, index): AuthoritativeEntityState => ({
           _tag: 'item-drop',
-          entityId: `contents:${positionKey(at)}:drop:${String(breakRevision)}:${String(index)}` as AuthoritativeEntityState['entityId'],
+          entityId: makeEntityId(`contents:${positionKey(at)}:drop:${String(breakRevision)}:${String(index)}`),
           at: { x: at.x + 0.5, y: at.y + 0.5, z: at.z + 0.5 },
           stack,
         }))
@@ -6137,7 +6150,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             world: presence.world,
             revision,
             player,
-            state: vitalsSnapshot(vitals.get(player) as MutableVitalsState),
+            state: playerVitalsSnapshot(player),
           })
         }
       }
@@ -6196,7 +6209,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             world: presence.world,
             revision,
             player,
-            state: vitalsSnapshot(vitals.get(player) as MutableVitalsState),
+            state: playerVitalsSnapshot(player),
           })
         }
       }
@@ -6444,7 +6457,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
                   (index) => `${String(options.seed)}:${String(entity.owner)}:${String(entity.entityId)}:${String(livingHit.candidate.entityId)}:${String(index)}`,
                 ).map((stack, index): AuthoritativeEntityState => ({
                   _tag: 'item-drop',
-                  entityId: `${livingHit.candidate.entityId}:drop:${String(revision + 1)}:${String(index)}` as AuthoritativeEntityState['entityId'],
+                  entityId: makeEntityId(`${livingHit.candidate.entityId}:drop:${String(revision + 1)}:${String(index)}`),
                   at: livingHit.candidate.at,
                   stack,
                 }))
@@ -6456,7 +6469,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
               if (Option.isSome(blockImpact) && !livingWasHit && !playerWasHit) {
                 const drop: AuthoritativeEntityState = {
                   _tag: 'item-drop',
-                  entityId: `${entity.entityId}:pickup:${String(revision + 1)}` as AuthoritativeEntityState['entityId'],
+                  entityId: makeEntityId(`${entity.entityId}:pickup:${String(revision + 1)}`),
                   at: blockImpact.value.point,
                   stack: { item: 'arrow', count: 1 },
                 }
@@ -6712,7 +6725,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
               world: presence.world,
               revision,
               player,
-              state: vitalsSnapshot(vitals.get(player) as MutableVitalsState),
+              state: playerVitalsSnapshot(player),
             })
           }
         }
@@ -6920,7 +6933,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           postPersistenceDeltas.push(...deathDeltas)
           for (const player of damagedPlayers) {
             const presence = players.get(player)
-            if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: vitalsSnapshot(vitals.get(player) as MutableVitalsState) })
+            if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: playerVitalsSnapshot(player) })
           }
         }
         const nextSnapshot = snapshotWitherRuntime(advanced)
@@ -6990,7 +7003,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         postPersistenceDeltas.push(...applyPlayerDeaths(damaged.filter((entry) => entry.died).map((entry) => entry.player), revision))
         for (const { player } of damaged) {
           const presence = players.get(player)
-          if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: vitalsSnapshot(vitals.get(player) as MutableVitalsState) })
+          if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: playerVitalsSnapshot(player) })
         }
       }
     }

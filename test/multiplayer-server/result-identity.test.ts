@@ -14,10 +14,20 @@ const world = Schema.decodeUnknownSync(WorldId)('world-1')
 const at = { x: 0, y: 64, z: 0 }
 const encode = (message: NetworkMessage): WireText => Result.getOrThrow(encodeFrame(message, replicatedOwners))
 
-const fixture = () => {
+const fixture = (onActivity: () => void = () => {}) => {
+  const parts = makeMultiplayerServerCoreParts()
   const server = Result.getOrThrow(makeMultiplayerServerCore({
     worldId: world, seed: 42, dimension: 'overworld', spawnAt: at, allowedBlocks: new Set(['stone']),
-    chunkSource: airTerrain, parts: makeMultiplayerServerCoreParts(),
+    chunkSource: airTerrain, parts: {
+      ...parts,
+      survivalHunger: {
+        ...parts.survivalHunger,
+        activity: (state, input) => {
+          onActivity()
+          return parts.survivalHunger.activity(state, input)
+        },
+      },
+    },
   }))
   for (const player of [alice, bob]) {
     expect(server.connect(player, () => {})).toBe(true)
@@ -53,7 +63,8 @@ describe('command identity and results', () => {
   it('applies each player and command id at most once across interleavings', () => {
     const operation = fc.tuple(fc.boolean(), fc.integer({ min: 0, max: 5 }), fc.boolean())
     fc.assert(fc.property(operation, fc.array(operation, { maxLength: 28 }), (first, rest) => {
-      const server = fixture()
+      let activityCalls = 0
+      const server = fixture(() => { activityCalls += 1 })
       const commands = new Map<string, WireText>()
       const operations = [first, ...rest, [!first[0], first[1], first[2]] as const, first]
       for (const [isAlice, id, isActivity] of operations) {
@@ -64,10 +75,13 @@ describe('command identity and results', () => {
         const command = previous ?? (isActivity
           ? activity(player, commandId, server.snapshot().revision)
           : select(player, commandId, id + 1, server.snapshot().revision))
-        const before = server.snapshot().revision
+        const before = server.snapshot()
+        const activityCallsBefore = activityCalls
         const result = server.receive(player, command)
         expect(result.accepted).toBe(true)
-        expect(server.snapshot().revision).toBe(previous === undefined ? before + 1 : before)
+        expect(server.snapshot().revision).toBe(previous === undefined ? before.revision + 1 : before.revision)
+        expect(activityCalls).toBe(activityCallsBefore + (previous === undefined && isActivity ? 1 : 0))
+        if (previous !== undefined) expect(server.snapshot()).toEqual(before)
         commands.set(key, command)
       }
     }), { numRuns: 30 })
