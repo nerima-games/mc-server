@@ -5920,6 +5920,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const savedEntities = new Map(entities)
       const savedRecoveries = new Map(eyeOfEnderRecoveries)
       const savedVitals = new Map([...vitals].map(([player, state]) => [player, { ...state }]))
+      const savedStatusEffects = new Map(statusEffects)
       const savedFallingPending = new Map(fallingPending)
       const savedMobMovements = new Map(mobMovements)
       const undo = (): void => {
@@ -5932,6 +5933,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const current = vitals.get(player)
           if (current !== undefined) Object.assign(current, state)
         }
+        statusEffects.clear()
+        for (const [player, state] of savedStatusEffects) statusEffects.set(player, state)
         fallingPending.clear()
         for (const [key, at] of savedFallingPending) fallingPending.set(key, at)
         mobMovements.clear()
@@ -6321,6 +6324,17 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const movedEntities: AuthoritativeDelta[] = []
         const damagedPlayers = new Set<PlayerId>()
         const deadPlayers = new Set<PlayerId>()
+        const absorptionChanged = new Set<PlayerId>()
+        const damageAfterEffects = (player: PlayerId, damage: number): number => {
+          const current = statusEffects.get(player) ?? emptyStatusEffectState()
+          const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
+          const absorbed = absorbStatusEffectDamage(validated, damage * statusEffectModifiers(validated).damageTakenMultiplier)
+          if (current.absorptionHealthPoints !== absorbed.state.absorptionHealthPoints) {
+            statusEffects.set(player, absorbed.state)
+            absorptionChanged.add(player)
+          }
+          return absorbed.damage
+        }
         let worldChanged = false
         const movingMobs: MovingMob[] = []
         for (const [key, recovery] of eyeOfEnderRecoveries) {
@@ -6396,7 +6410,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           for (const position of plan.destroyedBlocks) stepUndo.destroyBlock(position)
           for (const { player, playerVitals, amount } of damageSteps) {
             const wasAlive = playerVitals.health > 0
-            playerVitals.health = Math.max(0, playerVitals.health - amount)
+            playerVitals.health = Math.max(0, playerVitals.health - damageAfterEffects(player, amount))
             damagedPlayers.add(player)
             if (wasAlive && playerVitals.health <= 0) deadPlayers.add(player)
           }
@@ -6512,7 +6526,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
                 const playerVitals = vitals.get(playerHit.player)
                 if (playerVitals !== undefined) {
                   const wasAlive = playerVitals.health > 0
-                  playerVitals.health = Math.max(0, playerVitals.health - entity.damage)
+                  playerVitals.health = Math.max(0, playerVitals.health - damageAfterEffects(playerHit.player, entity.damage))
                   damagedPlayers.add(playerHit.player)
                   if (wasAlive && playerVitals.health <= 0) deadPlayers.add(playerHit.player)
                 }
@@ -6731,7 +6745,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           if (target !== undefined && playerVitals !== undefined) {
             for (const damage of attackDamages) {
               const wasAlive = playerVitals.health > 0
-              playerVitals.health = Math.max(0, playerVitals.health - damage)
+              playerVitals.health = Math.max(0, playerVitals.health - damageAfterEffects(target.player, damage))
               damagedPlayers.add(target.player)
               if (wasAlive && playerVitals.health <= 0) deadPlayers.add(target.player)
             }
@@ -6739,6 +6753,13 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         }
         // A despawned or slain mob leaves no movement behind.
         for (const id of mobMovements.keys()) if (!entities.has(id)) mobMovements.delete(id)
+        const effectsRevision = revisionAfter(1)
+        if (Result.isFailure(effectsRevision)) return failEntityStep(effectsRevision.failure)
+        const effectFrames = Result.all([...absorptionChanged].map((player) => Result.flatMap(
+          statusEffectsToWire(statusEffects.get(player) ?? emptyStatusEffectState()),
+          (state) => encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: effectsRevision.success, player, state }),
+        )))
+        if (Result.isFailure(effectFrames)) return failEntityStep(effectFrames.failure)
         const blockCommit = stepUndo.commit()
         if (Result.isFailure(blockCommit)) return failEntityStep(blockCommit.failure)
         if (movedEntities.length > 0 || damagedPlayers.size > 0 || worldChanged) {
@@ -6746,6 +6767,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const onlyMoved = damagedPlayers.size === 0 && movedEntities.every((delta) => delta._tag === 'EntityUpdateDelta')
           Result.getOrThrow(advanceRevision(onlyMoved ? 'progress' : 'state'))
           stateChanged = true
+          for (const frame of effectFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
           postPersistenceDeltas.push(...movedEntities.map((delta) => ({ ...delta, revision })))
           postPersistenceDeltas.push(...applyPlayerDeaths([...deadPlayers], revision))
           if (worldChanged) worldSnapshotRequired = true
