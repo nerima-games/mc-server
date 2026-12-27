@@ -3229,6 +3229,33 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.persisted.at(-1)?.statusEffects).toEqual([{ player: 'alice', state: stateAfter }])
   })
 
+  it('consumes golden apple absorption once for a client damage command', () => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'golden_apple', count: 1 }], selectedSlot: 0 } }],
+    })
+    expect(fixture.receive({
+      _tag: 'PlayerVitalsCommand', commandId: commandId('eat-before-damage'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, action: { _tag: 'eat', item: 'golden_apple' },
+    }).accepted).toBe(true)
+    fixture.sent.length = 0
+    const damage: PlayerDamageCommand = {
+      _tag: 'PlayerDamageCommand', commandId: 'damage-after-apple', player: 'alice',
+      world: 'world-1', expectedRevision: 5, amount: 6,
+    }
+    expect(fixture.receiveDamage(damage).accepted).toBe(true)
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'PlayerVitalsDelta', state: expect.objectContaining({ health: 1 }),
+    }))
+    expect(messages(fixture.sent)).toContainEqual(expect.objectContaining({
+      _tag: 'PlayerStatusEffectsDelta', state: expect.objectContaining({ absorptionHealthPoints: 0 }),
+    }))
+    fixture.sent.length = 0
+    expect(fixture.receiveDamage(damage).accepted).toBe(true)
+    expect(messages(fixture.sent)).toEqual([])
+  })
+
   it('rejects a consumable without a food definition without changing its state', () => {
     const poison = { type: 'poison', remainingSecs: 20, pulseClockSecs: 0, amplifier: 0 } as const
     const fixture = makeFixture({

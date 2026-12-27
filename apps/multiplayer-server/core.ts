@@ -128,6 +128,7 @@ import {
   DEFAULT_BLOCK_REACH,
   DEFAULT_SURVIVAL_DIFFICULTY,
   resolveFoodUse,
+  absorbStatusEffectDamage,
   applyArmorToDamage,
   armorDurabilityWearFromPreMitigationDamage,
   armorPointsForEquipment,
@@ -4808,12 +4809,25 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         return rejectDamage('invalid-command')
       }
 
+      const currentEffects = statusEffects.get(client.playerId) ?? emptyStatusEffectState()
+      const validatedEffects = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(currentEffects))
+      const absorbed = absorbStatusEffectDamage(validatedEffects, command.amount)
+      const absorptionChanged = absorbed.state.absorptionHealthPoints !== currentEffects.absorptionHealthPoints
+      const nextRevision = revisionAfter(1)
+      if (Result.isFailure(nextRevision)) return rejectDamage('invalid-command', 'invalid-command', nextRevision.failure)
+      const effectsWire = absorptionChanged ? statusEffectsToWire(absorbed.state) : undefined
+      if (effectsWire !== undefined && Result.isFailure(effectsWire)) return rejectDamage('invalid-command', 'invalid-command', effectsWire.failure)
+      const effectsFrame = effectsWire !== undefined && Result.isSuccess(effectsWire)
+        ? encodeBrewing({ _tag: 'PlayerStatusEffectsDelta', world: worldId, revision: nextRevision.success, player: client.playerId, state: effectsWire.success })
+        : undefined
+      if (effectsFrame !== undefined && Result.isFailure(effectsFrame)) return rejectDamage('invalid-command', 'invalid-command', effectsFrame.failure)
       const advanced = advanceRevision()
       if (Result.isFailure(advanced)) return rejectDamage('invalid-command', 'invalid-command', advanced.failure)
+      if (absorptionChanged) statusEffects.set(client.playerId, absorbed.state)
       const wasAlive = playerVitals.health > 0
       playerVitals.health = Math.max(
         0,
-        playerVitals.health - command.amount,
+        playerVitals.health - absorbed.damage,
         command.minimumHealthPoints ?? 0,
       )
       const result: PlayerDamageCommandResult = {
@@ -4836,6 +4850,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       notifyStateChanged()
       sendPlayerDamage(client, result)
       for (const delta of deltas) broadcast(delta)
+      if (effectsFrame !== undefined && Result.isSuccess(effectsFrame)) broadcastFrame(effectsFrame.success)
       return { accepted: true, message: playerDamageMessage }
     }
     const witherMessage = decodeWitherWireMessage(frame)
