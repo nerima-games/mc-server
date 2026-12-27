@@ -5892,10 +5892,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     }
     let stateChanged = false
     let worldSnapshotRequired = false
-    const postPersistenceDeltas: AuthoritativeDelta[] = []
-    // Furnace, brewing, Wither, and ender dragon messages, built when their step completes. publish requests
-    // persistence first and then sends them ahead of the deltas; it does not wait for the write to finish.
     const postPersistenceSends: Array<() => void> = []
+    const queueDelta = (...deltas: ReadonlyArray<AuthoritativeDelta>): void => {
+      for (const delta of deltas) postPersistenceSends.push(() => broadcast(delta))
+    }
     const changedFurnaces: MutableFurnaceState[] = []
     // The time delta carries the revision after the furnace step, so the time step leaves it pending until then, or
     // until a later failure publishes the completed time step.
@@ -5903,13 +5903,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const pushTimeDelta = (): void => {
       if (!timeDeltaPending) return
       timeDeltaPending = false
-      postPersistenceDeltas.push({ _tag: 'WorldTimeWeatherDelta', world: worldId, revision, state: { ...timeWeather } })
+      queueDelta({ _tag: 'WorldTimeWeatherDelta', world: worldId, revision, state: { ...timeWeather } })
     }
     const publish = (): void => {
       pushTimeDelta()
       if (stateChanged) notifyStateChanged()
       for (const send of postPersistenceSends) send()
-      for (const delta of postPersistenceDeltas) broadcast(delta)
       if (worldSnapshotRequired) broadcast(snapshot())
     }
     // A failing step is left wholly unapplied: it checks its revision advance and its fallible reads before it changes
@@ -6007,7 +6006,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         const advancedRevision = advanceRevision()
         if (Result.isFailure(advancedRevision)) return failStep(advancedRevision.failure)
         stateChanged = true
-        postPersistenceDeltas.push(...fishingDeltas.map((delta) => ({ ...delta, revision })))
+        queueDelta(...fishingDeltas.map((delta) => ({ ...delta, revision })))
       }
       for (const commit of fishingCommits) commit()
     }
@@ -6054,7 +6053,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       stateChanged = true
       timeDeltaPending = true
       if (strikePosition !== undefined) {
-        postPersistenceDeltas.push({
+        queueDelta({
           _tag: 'LightningStrikeDelta',
           world: worldId,
           revision,
@@ -6183,7 +6182,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         for (const frame of frames.success) postPersistenceSends.push(() => broadcastFrame(frame))
         for (const player of changedVitals) {
           const presence = players.get(player)
-          if (presence !== undefined) postPersistenceDeltas.push({
+          if (presence !== undefined) queueDelta({
             _tag: 'PlayerVitalsDelta',
             world: presence.world,
             revision,
@@ -6256,10 +6255,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (damagedPlayers.size > 0) {
         stateChanged = true
         for (const frame of contactFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
-        postPersistenceDeltas.push(...applyPlayerDeaths([...deadPlayers], revision))
+        queueDelta(...applyPlayerDeaths([...deadPlayers], revision))
         for (const player of damagedPlayers) {
           const presence = players.get(player)
-          if (presence !== undefined) postPersistenceDeltas.push({
+          if (presence !== undefined) queueDelta({
             _tag: 'PlayerVitalsDelta',
             world: presence.world,
             revision,
@@ -6320,7 +6319,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       for (const commit of agingCommits) commit()
       if (agedEntities.length > 0) {
         stateChanged = true
-        postPersistenceDeltas.push(...agedEntities.map((delta) => ({ ...delta, revision })))
+        queueDelta(...agedEntities.map((delta) => ({ ...delta, revision })))
       }
     }
 
@@ -6790,12 +6789,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           Result.getOrThrow(advanceRevision(onlyMoved ? 'progress' : 'state'))
           stateChanged = true
           for (const frame of effectFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
-          postPersistenceDeltas.push(...movedEntities.map((delta) => ({ ...delta, revision })))
-          postPersistenceDeltas.push(...applyPlayerDeaths([...deadPlayers], revision))
+          queueDelta(...movedEntities.map((delta) => ({ ...delta, revision })))
+          queueDelta(...applyPlayerDeaths([...deadPlayers], revision))
           if (worldChanged) worldSnapshotRequired = true
           for (const player of damagedPlayers) {
             const presence = players.get(player)
-            if (presence !== undefined) postPersistenceDeltas.push({
+            if (presence !== undefined) queueDelta({
               _tag: 'PlayerVitalsDelta',
               world: presence.world,
               revision,
@@ -6836,10 +6835,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       for (const step of steps) commitHunger(step.player, step.playerVitals, step.after)
       if (changed.length > 0) {
         stateChanged = true
-        postPersistenceDeltas.push(...applyPlayerDeaths(steps.filter((step) => step.died).map((step) => step.player), revision))
+        queueDelta(...applyPlayerDeaths(steps.filter((step) => step.died).map((step) => step.player), revision))
         for (const step of changed) {
           const presence = players.get(step.player)
-          if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player: step.player, state: vitalsSnapshot(step.playerVitals) })
+          if (presence !== undefined) queueDelta({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player: step.player, state: vitalsSnapshot(step.playerVitals) })
         }
       }
     }
@@ -7014,10 +7013,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           for (const frame of effectFrames.success) postPersistenceSends.push(() => broadcastFrame(frame))
           const deathDeltas = applyPlayerDeaths([...deadPlayers], revision)
           if (worldChanged) worldSnapshotRequired = true
-          postPersistenceDeltas.push(...deathDeltas)
+          queueDelta(...deathDeltas)
           for (const player of damagedPlayers) {
             const presence = players.get(player)
-            if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: vitalsSnapshot(vitals.get(player) as MutableVitalsState) })
+            if (presence !== undefined) queueDelta({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: vitalsSnapshot(vitals.get(player) as MutableVitalsState) })
           }
         }
         const nextSnapshot = snapshotWitherRuntime(advanced)
@@ -7098,10 +7097,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         Result.getOrThrow(advanceRevision())
         stateChanged = true
         for (const frame of dragonEffectFrames.success[index] ?? []) postPersistenceSends.push(() => broadcastFrame(frame))
-        postPersistenceDeltas.push(...applyPlayerDeaths(damaged.filter((entry) => entry.died).map((entry) => entry.player), revision))
+        queueDelta(...applyPlayerDeaths(damaged.filter((entry) => entry.died).map((entry) => entry.player), revision))
         for (const { player } of damaged) {
           const presence = players.get(player)
-          if (presence !== undefined) postPersistenceDeltas.push({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: vitalsSnapshot(vitals.get(player) as MutableVitalsState) })
+          if (presence !== undefined) queueDelta({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player, state: vitalsSnapshot(vitals.get(player) as MutableVitalsState) })
         }
       }
     }

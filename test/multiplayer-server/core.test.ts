@@ -489,6 +489,29 @@ describe('authoritative multiplayer server core', () => {
       expect(protectedVitals.state.health).toBeCloseTo(20 - Math.max(0, reducedDamage - 4))
     })
 
+    it('sends earlier poison vitals before a later player absorption update', () => {
+      const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null, 6_000, undefined, undefined, undefined, {
+        metadata: { statusEffects: [
+          { player: playerId('alice'), state: { effects: [{ type: 'poison', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 }] } },
+          { player: playerId('bob'), state: { absorptionHealthPoints: 4, effects: [{ type: 'absorption', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 }] } },
+        ] },
+      })
+      const frames = fixture.connect('socket-a')
+      fixture.connect('socket-b')
+      expect(fixture.receive('socket-a', join('alice')).accepted).toBe(true)
+      expect(fixture.receive('socket-b', join('bob')).accepted).toBe(true)
+      expect(fixture.receive('socket-b', {
+        _tag: 'PlayerMove', player: playerId('bob'), at: { x: 2.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+      }).accepted).toBe(true)
+      frames.length = 0
+      fixture.tick(1_250)
+      const updates = messages(frames)
+      const aliceVitals = updates.findIndex((message) => message._tag === 'PlayerVitalsDelta' && message.player === 'alice')
+      const bobAbsorption = updates.findIndex((message) => message._tag === 'PlayerStatusEffectsDelta' && message.player === 'bob' && message.state.absorptionHealthPoints === 0)
+      expect(aliceVitals).toBeGreaterThanOrEqual(0)
+      expect(bobAbsorption).toBeGreaterThan(aliceVitals)
+    })
+
     it('prevents lava damage while fire resistance is active and resumes it after expiry', () => {
       const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? 'lava' : null, 6_000, undefined, undefined, undefined, {
         metadata: { statusEffects: [{ player: playerId('alice'), state: { effects: [
