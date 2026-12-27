@@ -62,10 +62,12 @@ const decodePersisted = (source: string, path: string): Map<string, ReconnectTok
   }
   const entries = Object.entries(persisted['players'])
   if (persisted['format'] === 1) {
-    if (entries.some(([player, hash]) => player.length === 0 || !isHash(hash))) {
-      throw new Error(`invalid reconnect auth file: ${path}`)
+    const decoded = new Map<string, ReconnectTokenHashes>()
+    for (const [player, hash] of entries) {
+      if (player.length === 0 || !isHash(hash)) throw new Error(`invalid reconnect auth file: ${path}`)
+      decoded.set(player, { current: hash })
     }
-    return new Map(entries.map(([player, hash]) => [player, { current: hash as string }] as const))
+    return decoded
   }
   const decoded = new Map<string, ReconnectTokenHashes>()
   for (const [player, hashesValue] of entries) {
@@ -83,7 +85,7 @@ const loadHashes = async (path: string | undefined): Promise<Map<string, Reconne
   try {
     return decodePersisted(await readFile(path, 'utf8'), path)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Map()
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') return new Map()
     throw error
   }
 }

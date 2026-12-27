@@ -63,7 +63,7 @@ const isPlayerDamageRejectionReason = (
   || value === 'invalid-command'
 
 export const encodePlayerDamageCommand = (command: PlayerDamageCommand): WireText =>
-  JSON.stringify(command) as WireText
+  JSON.stringify(command)
 
 export const decodePlayerDamageWireMessage = (wire: WireText): PlayerDamageWireMessage | undefined => {
   if (wire.length > PLAYER_DAMAGE_MAX_WIRE_LENGTH) return undefined

@@ -77,7 +77,7 @@ const decodeItems = (value: unknown): PlayerEnchantmentsDelta['items'] | undefin
   return items
 }
 
-export const encodeEnchantingCommand = (command: EnchantingCommand): WireText => JSON.stringify(command) as WireText
+export const encodeEnchantingCommand = (command: EnchantingCommand): WireText => JSON.stringify(command)
 
 export const decodeEnchantingWireMessage = (wire: WireText): EnchantingWireMessage | undefined => {
   if (wire.length > ENCHANTING_MAX_WIRE_LENGTH) return undefined
