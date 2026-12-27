@@ -264,7 +264,6 @@ type ProjectileFailure = ResultFailure<ReturnType<typeof raycastArrowBlock>>
 type AnvilPlanFailure = ResultFailure<ReturnType<typeof planAnvilOperation>>
 type AnvilExperienceSpendFailure = ResultFailure<ReturnType<typeof spendExperienceLevels>>
 type MobStateRepairFailure = ResultFailure<ReturnType<typeof repairEcosystemMobState>>
-type StatusEffectTick = ResultSuccess<ReturnType<typeof tickStatusEffects>>
 type EnvironmentalContactDamageStep = ResultSuccess<ReturnType<typeof resolveEnvironmentalContactDamage>>
 
 export type GeneratedBlockReadFailure =
@@ -6115,13 +6114,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const changedBrewingStands: Array<Readonly<{ at: BlockPos; state: BrewingState; wire: BrewingStandWire }>> = []
       const changedEffects = new Map<PlayerId, StatusEffectState>()
       const changedVitals = new Set<PlayerId>()
-      const advancedEffects: Array<Readonly<{ player: PlayerId; effects: StatusEffectState; advanced: StatusEffectTick }>> = []
-
-      for (const [player, effects] of statusEffects) {
-        // Status-effect state is load-validated or an mx-gameplay result, and elapsedSecs passed the tick validation.
-        advancedEffects.push({ player, effects, advanced: Result.getOrThrow(tickStatusEffects(effects, DeltaTimeSecs(elapsedSecs))) })
-      }
-
       const brewingCommits: Array<() => void> = []
       let timersOnly = true
       for (const [key, stand] of brewingStands) {
@@ -6136,25 +6128,41 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         changedBrewingStands.push({ at: stand.at, state: next, wire: wire.success })
       }
 
-      for (const { player, effects, advanced } of advancedEffects) {
-        if (JSON.stringify(advanced.state) !== JSON.stringify(effects)) {
-          if (!sameActiveEffects(effects, advanced.state)) timersOnly = false
-          brewingCommits.push(() => statusEffects.set(player, advanced.state))
-          changedEffects.set(player, advanced.state)
-        }
-
+      for (const [player, effects] of statusEffects) {
         const playerVitals = vitals.get(player)
-        if (playerVitals === undefined || playerVitals.health <= 0) continue
-        const nextHealth = Math.min(
-          PLAYER_MAXIMUM_HEALTH_POINTS,
-          Math.max(
-            POISON_MINIMUM_HEALTH_POINTS,
-            playerVitals.health - advanced.poisonPulses * POISON_DAMAGE_POINTS + advanced.regenerationPulses * REGENERATION_HEAL_POINTS,
-          ),
-        )
-        if (nextHealth === playerVitals.health) continue
-        brewingCommits.push(() => { playerVitals.health = nextHealth })
-        changedVitals.add(player)
+        let health = playerVitals?.health ?? 0
+        let current = effects
+        const boundaries = [...new Set(effects.effects.flatMap((effect) => [effect.remainingSecs, ...(effect.hiddenEffects ?? []).map((hidden) => hidden.remainingSecs)])
+          .filter((remaining) => remaining > 0 && remaining < elapsedSecs)), elapsedSecs].sort((left, right) => left - right)
+        let previous = 0
+        for (const boundary of boundaries) {
+          const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
+          const advanced = Result.getOrThrow(tickStatusEffects(current, DeltaTimeSecs(boundary - previous)))
+          previous = boundary
+          if (health > 0) {
+            const damage = advanced.poisonPulses * POISON_DAMAGE_POINTS * statusEffectModifiers(validated).damageTakenMultiplier
+            const absorbed = absorbStatusEffectDamage(validated, damage)
+            health = Math.min(PLAYER_MAXIMUM_HEALTH_POINTS, Math.max(
+              POISON_MINIMUM_HEALTH_POINTS,
+              health - absorbed.damage + advanced.regenerationPulses * REGENERATION_HEAL_POINTS,
+            ))
+            current = advanced.state.effects.some((effect) => effect.type === 'absorption') && absorbed.state.absorptionHealthPoints !== undefined
+              ? { ...advanced.state, absorptionHealthPoints: absorbed.state.absorptionHealthPoints }
+              : advanced.state
+          } else {
+            current = advanced.state
+          }
+        }
+        if (JSON.stringify(current) !== JSON.stringify(effects)) {
+          if (!sameActiveEffects(effects, current) || current.absorptionHealthPoints !== effects.absorptionHealthPoints) timersOnly = false
+          brewingCommits.push(() => statusEffects.set(player, current))
+          changedEffects.set(player, current)
+        }
+        if (playerVitals !== undefined && playerVitals.health > 0 && health !== playerVitals.health) {
+          timersOnly = false
+          brewingCommits.push(() => { playerVitals.health = health })
+          changedVitals.add(player)
+        }
       }
 
       const visibleEffectChanges = Result.all([...changedEffects].map(([player, effects]) => Result.map(statusEffectsToWire(effects), (state) => ({ player, state }))))

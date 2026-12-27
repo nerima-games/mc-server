@@ -3256,6 +3256,47 @@ describe('multiplayer server authoritative state', () => {
     expect(messages(fixture.sent)).toEqual([])
   })
 
+  it('spends absorption before health for poison ticks', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 0, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { absorptionHealthPoints: 4, effects: [
+        { type: 'absorption', remainingSecs: 10, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'poison', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(1_250))).toBe(true)
+    const saved = fixture.persisted.at(-1)
+    expect(saved?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(20)
+    expect(saved?.statusEffects?.find((entry) => entry.player === 'alice')?.state.absorptionHealthPoints).toBe(3)
+  })
+
+  it('applies resistance only to poison ticks before resistance expires', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 0, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [
+        { type: 'poison', remainingSecs: 5, pulseClockSecs: 0, amplifier: 0 },
+        { type: 'resistance', remainingSecs: 1.25, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(2_500))).toBe(true)
+    const health = fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health
+    expect(health).toBeCloseTo(18.2)
+  })
+
+  it('does not add poison ticks after the effect expires during a long tick', () => {
+    const fixture = makeFixture({
+      ...initialState(),
+      vitals: [{ player: playerId('alice'), state: { health: 20, hunger: 0, experience: 0 } }],
+      statusEffects: [{ player: playerId('alice'), state: { effects: [
+        { type: 'poison', remainingSecs: 1.25, pulseClockSecs: 0, amplifier: 0 },
+      ] } }],
+    })
+    expect(Result.isSuccess(fixture.server.tick(3_000))).toBe(true)
+    expect(fixture.persisted.at(-1)?.vitals.find((entry) => entry.player === 'alice')?.state.health).toBe(19)
+  })
+
   it('rejects a consumable without a food definition without changing its state', () => {
     const poison = { type: 'poison', remainingSecs: 20, pulseClockSecs: 0, amplifier: 0 } as const
     const fixture = makeFixture({
