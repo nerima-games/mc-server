@@ -2814,7 +2814,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           accepted: true,
           operation: (hunger, state) => hunger.eat(state, foodPoints, saturationModifier),
           consumedSlot: slot,
-          effects: food.success.effects,
+          effects: food.success.effects.filter((effect) => effect.type !== 'absorption' && effect.type !== 'resistance' && effect.type !== 'fire_resistance'),
         }
       }
     }

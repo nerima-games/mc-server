@@ -3148,13 +3148,16 @@ describe('multiplayer server authoritative state', () => {
     }))
   })
 
-  it('applies the status effects mx-gameplay grants for an eaten food', () => {
+  it.each([
+    ['golden_apple', 5],
+    ['enchanted_golden_apple', 20],
+  ] as const)('applies and saves representable effects of %s', (item, remainingSecs) => {
     const state = initialState()
     const fixture = makeFixture({
       ...state,
       inventories: [{
         player: playerId('alice'),
-        state: { slots: [...state.inventories[0]!.state.slots, { item: 'golden_apple', count: 1 }], selectedSlot: state.inventories[0]!.state.slots.length },
+        state: { slots: [...state.inventories[0]!.state.slots, { item, count: 1 }], selectedSlot: state.inventories[0]!.state.slots.length },
       }],
     })
     fixture.sent.length = 0
@@ -3164,12 +3167,10 @@ describe('multiplayer server authoritative state', () => {
       player: playerId('alice'),
       world: worldId('world-1'),
       expectedRevision: 4,
-      action: { _tag: 'eat', item: 'golden_apple' },
+      action: { _tag: 'eat', item },
     }).accepted).toBe(true)
-    // resolveFoodUse grants the golden apple's regeneration (kernel food data, chance 1); absorption
-    // has no mx-gameplay status-effect type, so it is not part of the consume outcome.
     const effects = messages(fixture.sent).find((message) => message._tag === 'PlayerStatusEffectsDelta')
-    const regeneration = { type: 'regeneration', remainingSecs: 5, pulseClockSecs: 0, amplifier: 1 }
+    const regeneration = { type: 'regeneration', remainingSecs, pulseClockSecs: 0, amplifier: 1 }
     expect(effects).toEqual({
       _tag: 'PlayerStatusEffectsDelta', world: 'world-1', revision: 5, player: 'alice', state: { effects: [regeneration] },
     })
@@ -4550,6 +4551,29 @@ describe('multiplayer server authoritative state', () => {
     ])
   })
 
+  it.each([
+    ['stone_pickaxe', false],
+    ['iron_pickaxe', true],
+  ] as const)('uses %s against diamond ore at the harvest tier boundary', (tool, dropsDiamond) => {
+    const fixture = makeFixture({
+      ...initialState(),
+      blocks: [{ at: { x: 1, y: 64, z: 0 }, block: 'diamond_ore' }],
+      containers: [],
+      furnaces: [],
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: tool, count: 1 }], selectedSlot: 0 } }],
+    }, undefined, 'normal', { allowedBlocks: new Set(['diamond_ore']) })
+    fixture.sent.length = 0
+    expect(fixture.receive({
+      _tag: 'BlockBreak', player: playerId('alice'), world: worldId('world-1'), at: { x: 1, y: 64, z: 0 },
+    }).accepted).toBe(true)
+    const drops = messages(fixture.sent).filter((message) => message._tag === 'EntitySpawnDelta')
+    if (dropsDiamond) {
+      expect(drops).toEqual([expect.objectContaining({ entity: expect.objectContaining({ stack: { item: 'diamond', count: 1 } }) })])
+    } else {
+      expect(drops).toEqual([])
+    }
+  })
+
   it('registers and removes facility state across block placement and break', () => {
     const state = initialState()
     const fixture = makeFixture({
@@ -4559,7 +4583,7 @@ describe('multiplayer server authoritative state', () => {
       furnaces: [],
       inventories: [{
         player: playerId('alice'),
-        state: { slots: [{ item: 'chest', count: 1 }, { item: 'furnace', count: 1 }], selectedSlot: 0 },
+        state: { slots: [{ item: 'chest', count: 1 }, { item: 'furnace', count: 1 }, { item: 'wooden_pickaxe', count: 1 }], selectedSlot: 0 },
       }],
     })
     fixture.sent.length = 0
@@ -4591,7 +4615,7 @@ describe('multiplayer server authoritative state', () => {
 
     expect(fixture.persisted.at(-1)).toMatchObject({
       revision: 7,
-      inventories: [{ player: 'alice', state: { slots: [null, null] } }],
+      inventories: [{ player: 'alice', state: { slots: [null, null, { item: 'wooden_pickaxe', count: 1 }] } }],
       containers: [{ containerId: 'overworld:1,64,0', kind: 'chest', slots: Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null) }],
       furnaces: [{
         furnaceId: '["world-1",2,64,0]',
@@ -4616,6 +4640,14 @@ describe('multiplayer server authoritative state', () => {
       }),
     ]))
 
+    expect(fixture.receive({
+      _tag: 'PlayerInventoryCommand',
+      commandId: commandId('select-pickaxe'),
+      player: playerId('alice'),
+      world: worldId('world-1'),
+      expectedRevision: 7,
+      action: { _tag: 'select-slot', slot: 2 },
+    }).accepted).toBe(true)
     fixture.sent.length = 0
     expect(fixture.receive({
       _tag: 'BlockBreak',
@@ -4631,15 +4663,15 @@ describe('multiplayer server authoritative state', () => {
     }).accepted).toBe(true)
 
     expect(fixture.persisted.at(-1)).toMatchObject({
-      revision: 9,
+      revision: 10,
       containers: [],
       furnaces: [],
     })
     expect(messages(fixture.sent)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 8, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'chest', count: 1 } }) }),
-      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 9, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'furnace', count: 1 } }) }),
-      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 8, containers: [] }),
-      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 9, containers: [], furnaces: [] }),
+      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 9, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'chest', count: 1 } }) }),
+      expect.objectContaining({ _tag: 'EntitySpawnDelta', revision: 10, entity: expect.objectContaining({ _tag: 'item-drop', stack: { item: 'furnace', count: 1 } }) }),
+      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 9, containers: [] }),
+      expect.objectContaining({ _tag: 'AuthoritativeSnapshot', revision: 10, containers: [], furnaces: [] }),
     ]))
   })
 
