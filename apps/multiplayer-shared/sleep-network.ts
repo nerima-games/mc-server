@@ -381,8 +381,7 @@ export class SleepAuthority {
     }
     this.#requests.add(key)
     if (this.#requests.size > 1_024) {
-      const oldest = this.#requests.values().next().value
-      if (oldest !== undefined) this.#requests.delete(oldest)
+      this.#requests.delete(this.#requests.values().next().value as string)
     }
     const decision = this.#decide(command, actor, context)
     if (!decision.accepted) return { accepted: false, requestId: command.requestId, revision, reason: decision.reason }
