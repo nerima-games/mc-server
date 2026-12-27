@@ -513,6 +513,61 @@ describe('multiplayer WebSocket runtime', () => {
     expect(foundGravel).toBe(true)
   })
 
+  it('reads a sealed underground lava pool through the server terrain reader', () => {
+    const terrain = makeTerrainReader(generatedChunkSource(valueOf(NoiseSeed.result(0))), makeMultiplayerServerCoreParts())
+    let sources = 0
+    for (let x = -64; x < 64 && sources < 10; x += 1) {
+      for (let z = -64; z < 64 && sources < 10; z += 1) {
+        for (let y = 1; y <= 10 && sources < 10; y += 1) {
+          if (valueOf(terrain.blockAt({ x, y, z })) !== 'lava') continue
+          sources += 1
+          for (const [dx, dy, dz] of [[0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 0, -1], [0, 0, 1]] as const) {
+            const neighbour = valueOf(terrain.blockAt({ x: x + dx, y: y + dy, z: z + dz }))
+            expect(neighbour).not.toBeNull()
+            expect(neighbour).not.toBe('water')
+          }
+        }
+      }
+    }
+    expect(sources).toBe(10)
+  })
+
+  it('reads the sloped river banks in the host terrain', () => {
+    const terrain = makeTerrainReader(generatedChunkSource(valueOf(NoiseSeed.result(20260728))), makeMultiplayerServerCoreParts())
+    const rises: Array<number> = []
+    const waterY = 62
+    for (let x = 32 * 16; x < 35 * 16; x += 1) {
+      for (let z = -10 * 16; z < -7 * 16; z += 1) {
+        if (valueOf(terrain.blockAt({ x, y: waterY, z })) === 'water') continue
+        const besideWater = ([[-1, 0], [1, 0], [0, -1], [0, 1]] as const).some(([dx, dz]) =>
+          valueOf(terrain.blockAt({ x: x + dx, y: waterY, z: z + dz })) === 'water')
+        if (!besideWater) continue
+        let y = 255
+        while (y > 0 && valueOf(terrain.blockAt({ x, y, z })) === null) y -= 1
+        rises.push(y - waterY)
+      }
+    }
+    expect(rises.length).toBeGreaterThan(10)
+    expect(rises.filter((rise) => rise >= 0 && rise <= 3).length / rises.length).toBeGreaterThanOrEqual(0.9)
+  })
+
+  it('reads covered oak crowns in generated forest terrain', () => {
+    const terrain = makeTerrainReader(generatedChunkSource(valueOf(NoiseSeed.result(20260726))), makeMultiplayerServerCoreParts())
+    let crowns = 0
+    for (let x = -28 * 16; x < -20 * 16 && crowns < 3; x += 1) {
+      for (let z = -52 * 16; z < -44 * 16 && crowns < 3; z += 1) {
+        for (let y = 45; y < 210 && crowns < 3; y += 1) {
+          if (valueOf(terrain.blockAt({ x, y, z })) !== 'oak_log') continue
+          const above = valueOf(terrain.blockAt({ x, y: y + 1, z }))
+          if (above === 'oak_log') continue
+          expect(above).toBe('oak_leaves')
+          crowns += 1
+        }
+      }
+    }
+    expect(crowns).toBe(3)
+  })
+
   it('uses generated terrain, rejects invalid movement, and restores overrides after restart', async () => {
     const seed = 73
     const worldId = 'persistent-world'
