@@ -33,6 +33,11 @@ const select = (player: PlayerId, id: string, slot: number, revision: number): W
   expectedRevision: revision, action: { _tag: 'select-slot', slot },
 })
 
+const activity = (player: PlayerId, id: string, revision: number): WireText => encode({
+  _tag: 'PlayerVitalsCommand', commandId: CommandId.make(id), player, world,
+  expectedRevision: revision, action: { _tag: 'activity', activity: 'walk', amount: 0.1 },
+})
+
 describe('command identity and results', () => {
   it('does not cache a rejected identity under the claimed player', () => {
     const server = fixture()
@@ -46,16 +51,19 @@ describe('command identity and results', () => {
   })
 
   it('applies each player and command id at most once across interleavings', () => {
-    const operation = fc.tuple(fc.boolean(), fc.integer({ min: 0, max: 5 }))
+    const operation = fc.tuple(fc.boolean(), fc.integer({ min: 0, max: 5 }), fc.boolean())
     fc.assert(fc.property(operation, fc.array(operation, { maxLength: 28 }), (first, rest) => {
       const server = fixture()
       const commands = new Map<string, WireText>()
-      const operations = [first, ...rest, [!first[0], first[1]] as const, first]
-      for (const [isAlice, id] of operations) {
+      const operations = [first, ...rest, [!first[0], first[1], first[2]] as const, first]
+      for (const [isAlice, id, isActivity] of operations) {
         const player = isAlice ? alice : bob
-        const key = `${player}-${String(id)}`
+        const commandId = `${isActivity ? 'activity' : 'select'}-${String(id)}`
+        const key = `${player}-${commandId}`
         const previous = commands.get(key)
-        const command = previous ?? select(player, String(id), id + 1, server.snapshot().revision)
+        const command = previous ?? (isActivity
+          ? activity(player, commandId, server.snapshot().revision)
+          : select(player, commandId, id + 1, server.snapshot().revision))
         const before = server.snapshot().revision
         const result = server.receive(player, command)
         expect(result.accepted).toBe(true)
