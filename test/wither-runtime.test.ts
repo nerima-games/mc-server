@@ -181,6 +181,24 @@ describe('wither runtime', () => {
     expect(playerHit.explosions[0]).not.toHaveProperty('blockCenter')
   })
 
+  it.each([
+    [{ x: 0.9, y: 64.6, z: 0.5 }, { x: 0.8, y: 0.6, z: 0 }, { x: 1.5, y: 64.5, z: 0.5 }],
+    [{ x: 0.6, y: 64.9, z: 0.5 }, { x: 0.6, y: 0.8, z: 0 }, { x: 0.5, y: 65.5, z: 0.5 }],
+    [{ x: 0.1, y: 64.5, z: 0.5 }, { x: -1, y: 0, z: 0 }, { x: 0.5, y: 64.5, z: 0.5 }],
+  ])('selects the last entered face for a skull moving from %o', (start, direction, expected) => {
+    let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 2, () => false)).state
+    const original = runtime.skulls[0]!
+    const skull = {
+      ...original,
+      position: position(PositionAxis(start.x), PositionAxis(start.y), PositionAxis(start.z)),
+      descriptor: { ...original.descriptor, direction: position(PositionAxis(direction.x), PositionAxis(direction.y), PositionAxis(direction.z)) },
+    }
+    const result = valueOf(advanceWitherRuntime({ ...runtime, withers: [], skulls: [skull] }, 'overworld', { x: 100, y: 64, z: 0 }, 1 / skull.descriptor.speed, () => true))
+    expect(result.explosions[0]?.blockCenter).toEqual(expected)
+  })
+
   it('returns typed failures or valid results for arbitrary brand inputs', () => {
     const runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
     fc.assert(fc.property(

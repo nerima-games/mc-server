@@ -90,7 +90,7 @@ const MELEE_INTERVAL_SECS = 1
 const MELEE_RANGE = 2.25
 const MELEE_DAMAGE = 8
 
-const blockCenterBeforeEntry = (from: Position, to: Position): Result.Result<Position | undefined, Brand.BrandError> => {
+const blockCenterBeforeEntry = (from: Position, to: Position): Position | undefined => {
   const cells = { x: Math.floor(to.x), y: Math.floor(to.y), z: Math.floor(to.z) }
   let enteringAxis: 'x' | 'y' | 'z' | undefined
   let latestEntry = -Infinity
@@ -103,9 +103,9 @@ const blockCenterBeforeEntry = (from: Position, to: Position): Result.Result<Pos
       enteringAxis = axis
     }
   }
-  if (enteringAxis === undefined) return Result.succeed(undefined)
+  if (enteringAxis === undefined) return undefined
   cells[enteringAxis] -= to[enteringAxis] > from[enteringAxis] ? 1 : -1
-  return makePosition({ x: cells.x + 0.5, y: cells.y + 0.5, z: cells.z + 0.5 })
+  return position(PositionAxis(cells.x + 0.5), PositionAxis(cells.y + 0.5), PositionAxis(cells.z + 0.5))
 }
 const SKULL_MAX_AGE_SECS = 12
 
@@ -420,11 +420,10 @@ export const advanceWitherRuntime = (
     const hitPlayer = distance(position, targetHead) <= 0.8
     const hitWorld = !hitPlayer && skullHitsWorld(skull, position)
     if (hitPlayer || hitWorld) {
-      const blockCenter = hitWorld ? blockCenterBeforeEntry(skull.position, position) : Result.succeed(undefined)
-      if (Result.isFailure(blockCenter)) return Result.fail(blockCenter.failure)
+      const blockCenter = hitWorld ? blockCenterBeforeEntry(skull.position, position) : undefined
       explosions.push({
         position,
-        ...(blockCenter.success === undefined ? {} : { blockCenter: blockCenter.success }),
+        ...(blockCenter === undefined ? {} : { blockCenter }),
         power: skull.descriptor.explosivePower,
         destroysResistantBlocks: skull.descriptor.destroysResistantBlocks,
       })
