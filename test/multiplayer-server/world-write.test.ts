@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { AIR_BLOCK_ID, BlockAxis, blockIdOf, blockPosition, ChunkAxis, chunkCoord, encodeBlockState, EncodedBlockStateSchema, PositionAxis, position, WorldWriteInvalidBatch, WorldWriteChunkUnavailableSchema } from '@nerima-games/mc-kernel'
-import { makeReplicatedOwnerId, WitherChargeRemainingSecs, WitherHealthPoints } from '@nerima-games/mc-sim'
+import { makeReplicatedOwnerId, WitherChargeRemainingSecs, WitherHealthPoints, witherSkullProjectile } from '@nerima-games/mc-sim'
 import { CHUNK_SIZE_XZ, CHUNK_VOLUME, type ChunkBiomeType, type ChunkSource, type ChunkStoreApi } from '@nerima-games/mc-worldgen'
 import { AuthoritativeClientState, decodeFrame, encodeFrame, EntityId, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
 import { Effect, Option, Result, Schema } from 'effect'
@@ -582,6 +582,60 @@ describe('coordinator-backed multiplayer block writes', () => {
       position.x === P.x && position.y === P.y && position.z === P.z))).toBe(true)
     expect(Effect.runSync(fixture.store.getBlock(at(P)))).toStrictEqual({ _tag: 'Block', block: AIR_BLOCK_ID })
     expect(fixture.core.snapshot().blocks).toContainEqual({ world: WORLD, at: { x: 17, y: 64, z: 0 }, block: 'stone' })
+  })
+
+  it('preserves obsidian next to a creeper explosion', () => {
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => x === P.x && y === P.y && z === P.z ? 'obsidian' : null),
+      state: { entities: [{
+        _tag: 'living', entityId: EntityId.make('creeper-resistance'),
+        entityType: 'creeper', at: { x: 1, y: 64, z: 1 }, health: 20, maxHealth: 20,
+      }] },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(P))
+    expect(Result.isSuccess(fixture.core.tick(1000))).toBe(true)
+    expect(Result.isSuccess(fixture.core.tick(600))).toBe(true)
+    expect(Effect.runSync(fixture.store.getBlock(at(P)))).toStrictEqual({ _tag: 'Block', block: Option.getOrThrow(blockIdOf('obsidian')) })
+  })
+
+  it('destroys the block hit by a blue skull', () => {
+    const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
+    const target = position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5))
+    const descriptor = witherSkullProjectile(origin, target, 'blue')
+    const hit = { x: 2, y: 64, z: 1 }
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => x === hit.x && y === hit.y && z === hit.z ? 'stone' : null),
+      state: { wither: {
+        nextWitherId: 0, nextSkullId: 1, withers: [],
+        skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }],
+      } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(hit))
+    expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
+    expect(Effect.runSync(fixture.store.getBlock(at(hit)))).toStrictEqual({ _tag: 'Block', block: AIR_BLOCK_ID })
+  })
+
+  it('uses the incoming cell for a normal skull explosion beside stone', () => {
+    const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
+    const target = position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5))
+    const descriptor = witherSkullProjectile(origin, target, 'normal')
+    const hit = { x: 2, y: 64, z: 1 }
+    const dirt = { x: 1, y: 64, z: 2 }
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => {
+        if (x === hit.x && y === hit.y && z === hit.z) return 'stone'
+        if (x === dirt.x && y === dirt.y && z === dirt.z) return 'dirt'
+        return null
+      }),
+      state: { wither: {
+        nextWitherId: 0, nextSkullId: 1, withers: [],
+        skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }],
+      } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(hit))
+    expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
+    expect(Effect.runSync(fixture.store.getBlock(at(dirt)))).toStrictEqual({ _tag: 'Block', block: AIR_BLOCK_ID })
+    expect(Effect.runSync(fixture.store.getBlock(at(hit)))).toStrictEqual({ _tag: 'Block', block: STONE })
   })
 
   it('does not load or edit the adjacent unloaded chunk while planning a boundary explosion', () => {
