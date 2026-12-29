@@ -3060,6 +3060,18 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.persisted).toHaveLength(0)
   })
 
+  it('rejects a protocol 14 enchanting frame without changing state', () => {
+    const fixture = makeFixture()
+    const before = fixture.server.snapshot()
+    const wire = JSON.stringify({ protocolVersion: 14, message: {
+      _tag: 'EnchantingCommand', commandId: 'old-protocol', player: 'alice', world: 'world-1',
+      expectedRevision: 4, slot: 0, offer: 0, at: { x: 0, y: 64, z: 1 }, bookshelfCount: 0,
+    } }) as WireText
+    expect(fixture.server.receive('socket-a', wire)).toEqual({ accepted: false, reason: 'malformed-frame' })
+    expect(fixture.server.snapshot()).toEqual(before)
+    expect(fixture.persisted).toEqual([])
+  })
+
   it.each([0, 8, 15, 16])('counts %i server-side bookshelf blocks with the limit of 15', (shelves) => {
     const table = { x: 0, y: 64, z: 1 }
     const offsets = [-2, -1, 0, 1, 2].flatMap((dx) => [-2, -1, 0, 1, 2]
