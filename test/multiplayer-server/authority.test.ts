@@ -3208,6 +3208,24 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.server.snapshot()).toEqual(before)
   })
 
+  it('rejects an offer displayed before its inventory slot changed', () => {
+    const state = initialState()
+    const table = { x: 0, y: 64, z: 1 }
+    const fixture = makeFixture({
+      ...state, blocks: [{ at: table, block: 'enchanting_table' }],
+      inventories: [{ player: playerId('alice'), state: { slots: [
+        { item: 'iron_boots', count: 1, durability: { current: 195, max: 195 } },
+        { item: 'lapis_lazuli', count: 3 }, null,
+      ], selectedSlot: 0 } }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
+    })
+    expect(fixture.receive({ _tag: 'PlayerInventoryCommand', commandId: commandId('move-before-enchant'), player: playerId('alice'), world: worldId('world-1'), expectedRevision: 4, action: { _tag: 'swap-items', source: 0, destination: 1 } }).accepted).toBe(true)
+    const before = fixture.server.snapshot()
+    expect(fixture.receiveEnchanting({ _tag: 'EnchantingCommand', commandId: 'old-slot', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: table, bookshelfCount: 0 }).accepted).toBe(false)
+    expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual({ _tag: 'EnchantingCommandResult', commandId: 'old-slot', accepted: false, revision: before.revision, reason: 'stale-revision' })
+    expect(fixture.server.snapshot()).toEqual(before)
+  })
+
   it('authorizes enchanting with server-owned costs, metadata, and seed exactly once', () => {
     const state = initialState()
     const fixture = makeFixture({
