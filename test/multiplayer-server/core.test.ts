@@ -1394,6 +1394,25 @@ describe('authoritative multiplayer server core', () => {
     })
   })
 
+  it('drops furnace contents when the Ender Dragon exit portal replaces it', () => {
+    const fixture = makeFixture(({ x, y, z }) => x === 0 && y === 64 && z === 0 ? 'furnace' : null,
+      6_000, { x: 20, y: 76, z: 0 }, 'clear', 'end', {
+        metadata: { furnaces: [{ furnaceId: '["world-1",0,64,0]', input: { item: 'cobblestone', count: 3 }, fuel: null, output: null, burnTicksRemaining: 0, burnTicksTotal: 0, station: 'furnace', cookTicks: 0 }] },
+      })
+    const frames = fixture.connect('socket-a')
+    fixture.receive('socket-a', join('alice'))
+    frames.length = 0
+    for (let hit = 0; hit < 50; hit += 1) {
+      if (hit > 0) fixture.advanceTime(500)
+      expect(fixture.receiveEnderDragon('socket-a', {
+        _tag: 'EnderDragonCommand', command: { _tag: 'DamageEnderDragon', actor: 'alice', requestId: `portal-hit-${String(hit)}`, expectedRevision: hit },
+      }).accepted).toBe(true)
+    }
+    expect(fixture.persisted.at(-1)?.furnaces).toEqual([])
+    expect(messages(frames).filter((message) => message._tag === 'EntitySpawnDelta' && message.entity._tag === 'item-drop' && message.entity.stack.item === 'cobblestone'))
+      .toEqual([expect.objectContaining({ entity: expect.objectContaining({ stack: { item: 'cobblestone', count: 3 } }) })])
+  })
+
   it('authoritatively resolves Ender Dragon attacks and completion rewards', () => {
     const fixture = makeFixture(() => null, 6_000, { x: 20, y: 76, z: 0 }, 'clear', 'end')
     const frames = fixture.connect('socket-a')

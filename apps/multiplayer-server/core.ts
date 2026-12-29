@@ -277,7 +277,7 @@ type HopperHostFailure = ReturnType<typeof applyRedstoneHostEvents<never>> exten
 
 type BlockWriteError = WorldWriteConflict | WorldWriteInvalidBatch | WorldWriteChunkUnavailable
 type BlockCommitDelta = ReplicatedWorldDelta<ReplicatedOwnerChange>
-type BlockCommit = Readonly<{ frame: WireText }>
+type BlockCommit = Readonly<{ frame: WireText; drops: ReadonlyArray<AuthoritativeEntityState> }>
 type PreparedBlockBatch = Readonly<{
   batch: WorldWriteBatch
   prepared: ReadonlyMap<string, Readonly<{ beforeState: EncodedBlockState; afterState: EncodedBlockState }>>
@@ -919,6 +919,7 @@ type CommandDecision =
       deltas: (revision: number) => ReadonlyArray<ServerDelta>
       messages?: (revision: number) => ReadonlyArray<NetworkMessage>
       frames?: ReadonlyArray<WireText>
+      blockCommits?: ReadonlyArray<BlockCommit>
       worldSnapshotRequired?: boolean
       snapshotBroadcastRequired?: boolean
     }>
@@ -1512,14 +1513,69 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     return Result.succeed({ batch: batch.success, prepared, previewChanges })
   }
   const commitBlockEdits = (edits: ReadonlyArray<BlockOverride>): Result.Result<BlockCommit, MultiplayerServerCoreFailure> => {
+    const acceptedEdits: BlockOverride[] = []
+    const drops: AuthoritativeEntityState[] = []
+    const removedFurnaces: string[] = []
+    const removedBrewingStands: string[] = []
+    for (const edit of edits) {
+      const cell = world.readCell(edit.at)
+      if (Result.isFailure(cell)) return Result.fail(cell.failure)
+      const before = blockTypeOfId(cell.success.block)
+      if (Result.isFailure(before)) return Result.fail({ _tag: 'BlockRegistryFailure', failure: before.failure })
+      const previous = before.success
+      if (previous === undefined || previous === edit.block) {
+        acceptedEdits.push(edit)
+        continue
+      }
+      const kind = containerKindForBlock(previous)
+      const container = kind === undefined ? undefined : storedContainerAt(edit.at)
+      if (container?.slots.some((stack) => stack !== null && hasNondefaultContainerComponents(stack))) {
+        const state = decodeBlockState(cell.success.block, cell.success.state)
+        if (Result.isFailure(state)) return Result.fail({ _tag: 'SavedBlockStateFailure', at: edit.at, failure: state.failure })
+        acceptedEdits.push({ at: edit.at, block: previous, state: state.success })
+        continue
+      }
+      const stacks: ItemStack[] = []
+      if (container !== undefined) {
+        for (const stack of container.slots) {
+          if (stack === null) continue
+          const wire = wireContainerStack(stack)
+          if (wire !== null) stacks.push(wire)
+        }
+      } else if (previous === 'furnace') {
+        const id = furnaceIdAt(edit.at)
+        const furnace = furnaces.get(id)
+        if (furnace !== undefined) {
+          for (const stack of [furnace.input, furnace.fuel, furnace.output]) if (stack !== null) stacks.push(stack)
+          removedFurnaces.push(id)
+        }
+      } else if (previous === 'brewing_stand') {
+        const key = positionKey(edit.at)
+        const stand = brewingStands.get(key)
+        if (stand !== undefined) {
+          for (const stack of brewingDrops(stand.state)) stacks.push({ item: stack.item, count: stack.count })
+          removedBrewingStands.push(key)
+        }
+      }
+      for (const [index, stack] of stacks.entries()) drops.push({
+        _tag: 'item-drop', entityId: makeEntityId(`contents:${positionKey(edit.at)}:drop:${String(revision + 1)}:${String(index)}`),
+        at: { x: edit.at.x + 0.5, y: edit.at.y + 0.5, z: edit.at.z + 0.5 }, stack,
+      })
+      acceptedEdits.push(edit)
+    }
+    const outside = firstOutsideAddressableCells(drops.flatMap((entity) => positionsOfWrite({ _tag: 'entity', entity })))
+    if (outside !== undefined) return Result.fail(outside)
     const expected = blockRevisions()
-    const preparedBatch = prepareBlockBatch(edits, expected)
+    const preparedBatch = prepareBlockBatch(acceptedEdits, expected)
     if (Result.isFailure(preparedBatch)) return Result.fail(preparedBatch.failure)
     const { batch, prepared, previewChanges } = preparedBatch.success
     const preview = encodeFrame({ _tag: 'ReplicatedWorldDelta', world: worldId, revision: expected.world + 1, changes: [], blockChanges: previewChanges }, replicatedOwners)
     if (Result.isFailure(preview)) return Result.fail({ _tag: 'WorldWriteEncodingFailure', failure: preview.failure })
-    const committed = options.parts.commitWorldWrite(worldWrite.success, dimension, batch, containerChangesFor(edits))
+    const committed = options.parts.commitWorldWrite(worldWrite.success, dimension, batch, containerChangesFor(acceptedEdits))
     if (Result.isFailure(committed)) return Result.fail({ _tag: 'WorldWriteFailure', failure: committed.failure })
+    Result.getOrThrow(writePositions(drops.map((entity) => ({ _tag: 'entity', entity }))))
+    for (const id of removedFurnaces) furnaces.delete(id)
+    for (const key of removedBrewingStands) brewingStands.delete(key)
     // The coordinator publishes this validated batch; all wire states were encoded before that publication.
     const changes = committed.success.delta.blockChanges.map((change) => {
       const cell = Option.getOrThrow(Option.fromNullishOr(prepared.get(positionKey(change.position))))
@@ -1533,7 +1589,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const message = { _tag: 'ReplicatedWorldDelta', world: committed.success.delta.world, revision: committed.success.delta.revision, changes: [], blockChanges: changes }
     // Successful commits increment the expected world revision once and publish the checked cell changes.
     // The preflight above admitted the same wire fields and bounds; a failure here is a coordinator invariant defect.
-    return Result.succeed({ frame: Result.getOrThrow(encodeFrame(message, replicatedOwners)) })
+    return Result.succeed({ frame: Result.getOrThrow(encodeFrame(message, replicatedOwners)), drops })
   }
   const poweredRails = new Map<string, Readonly<{ at: BlockPos; powered: boolean }>>(
     (options.initialState?.poweredRails ?? []).map(({ at, powered }) => [positionKey(at), {
@@ -1771,6 +1827,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
 
   const broadcastFrame = (frame: WireText): void => {
     for (const client of clients.values()) if (client.playerId !== null) client.send(frame)
+  }
+  const broadcastBlockCommit = (commit: BlockCommit, atRevision: number): void => {
+    broadcastFrame(commit.frame)
+    for (const entity of commit.drops) broadcast({ _tag: 'EntitySpawnDelta', world: worldId, revision: atRevision, entity })
   }
 
   const sendSleep = (client: ConnectedClient, message: SleepWireMessage): void => {
@@ -2584,7 +2644,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (Result.isFailure(committed)) return Result.fail(committed.failure)
     Result.getOrThrow(advanceRevision())
     notifyStateChanged()
-    broadcastFrame(committed.success.frame)
+    broadcastBlockCommit(committed.success, revision)
     return Result.succeed(true)
   }
 
@@ -2667,7 +2727,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     if (Result.isFailure(committed)) return Result.fail(committed.failure)
     Result.getOrThrow(advanceRevision())
     notifyStateChanged()
-    broadcastFrame(committed.success.frame)
+    broadcastBlockCommit(committed.success, revision)
     return Result.succeed(true)
   }
 
@@ -3115,7 +3175,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             player: message.player,
             state: inventorySnapshot(inventory),
           }],
-          frames: [committed.success.frame],
+          blockCommits: [committed.success],
         }
       }
       case 'EndPortalUseCommand': {
@@ -3239,7 +3299,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         return {
           accepted: true,
           worldSnapshotRequired: true,
-          frames: [committed.success.frame],
+          blockCommits: [committed.success],
           deltas: (nextRevision) => [
             ...(selected.item === 'fire_charge'
               ? [{ _tag: 'PlayerInventoryDelta' as const, world: actor.world, revision: nextRevision, player: message.player, state: inventorySnapshot(inventory) }]
@@ -3431,7 +3491,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             player: message.player,
             state: inventorySnapshot(inventory),
           }],
-          frames: [committed.success.frame],
+          blockCommits: [committed.success],
         }
       }
       case 'FishingCommand': {
@@ -4298,6 +4358,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     }
     for (const outboundMessage of outboundMessages) broadcast(outboundMessage)
     for (const frame of decision.frames ?? []) broadcastFrame(frame)
+    for (const commit of decision.blockCommits ?? []) broadcastBlockCommit(commit, revision)
     if (decision.worldSnapshotRequired === true) broadcast(authoritativeSnapshot())
     if (decision.snapshotBroadcastRequired === true) broadcast(snapshot())
     return { accepted: true, message }
@@ -5016,7 +5077,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         // revisionAfter(1) succeeded above, and writing the wither does not advance the revision.
         Result.getOrThrow(advanceRevision())
         disturbFallingBlocks(summon.consumedBlocks)
-        broadcastFrame(committed.success.frame)
+        broadcastBlockCommit(committed.success, revision)
       } else {
         const actor = players.get(cachePlayer)
         const actorVitals = vitals.get(cachePlayer)
@@ -5140,7 +5201,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         }
         if (event._tag === 'ExitPortalMaterializationRequested') {
           Result.getOrThrow(advanceRevision())
-          broadcastFrame(Option.getOrThrow(Option.fromNullishOr(portalDelta)).frame)
+          broadcastBlockCommit(Option.getOrThrow(Option.fromNullishOr(portalDelta)), revision)
         }
       }
       enderDragonRevision = nextEnderDragonRevision.success
@@ -5567,7 +5628,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
               brewingStands.set(positionKey(at), { at: { ...at }, state: emptyStand.success })
             }
             notifyStateChanged()
-            broadcastFrame(committed.success.frame)
+            broadcastBlockCommit(committed.success, revision)
             broadcast({
               _tag: 'PlayerInventoryDelta',
               world: worldId,
@@ -5621,15 +5682,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
                 `block:${positionKey(at)}:${String(breakRevision)}:${String(index)}`,
               )),
             ))
-        // Capture whatever a chest/shulker/dispenser/dropper/hopper, furnace, or brewing
-        // stand was holding before its state is deleted, so breaking it drops the
-        // contents instead of silently destroying them. Partial-progress fields (cook
-        // time, burn time, brew fuel charges) are not items and are intentionally
-        // discarded, matching the single-player break path in apps/web/main.ts.
-        const storedStacks: Array<ItemStack> = []
         const containerId = containerIdAt(at)
-        const furnaceId = furnaceIdAt(at)
-        const brewingKey = positionKey(at)
         if (containerKindForBlock(brokenBlock) !== undefined) {
           const container = storedContainerAt(at)
           if (container !== undefined) {
@@ -5639,19 +5692,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
                 client, message, 'unauthorized-player', 'invalid-mutation',
                 { _tag: 'UnsupportedContainerItemComponents', containerId, slot },
               )
-              const wire = wireContainerStack(stack)
-              if (wire !== null) storedStacks.push(wire)
             }
-          }
-        } else if (brokenBlock === 'furnace') {
-          const furnace = furnaces.get(furnaceId)
-          if (furnace !== undefined) {
-            for (const stack of [furnace.input, furnace.fuel, furnace.output]) if (stack !== null) storedStacks.push(stack)
-          }
-        } else if (brokenBlock === 'brewing_stand') {
-          const stand = brewingStands.get(brewingKey)
-          if (stand !== undefined) {
-            for (const stack of brewingDrops(stand.state)) storedStacks.push({ item: stack.item, count: stack.count })
           }
         }
         const blockDrops = blockLootStacks.map((stack, index): AuthoritativeEntityState => ({
@@ -5660,13 +5701,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           at: { x: at.x + 0.5, y: at.y + 0.5, z: at.z + 0.5 },
           stack,
         }))
-        const contentsDrops = storedStacks.map((stack, index): AuthoritativeEntityState => ({
-          _tag: 'item-drop',
-          entityId: makeEntityId(`contents:${positionKey(at)}:drop:${String(breakRevision)}:${String(index)}`),
-          at: { x: at.x + 0.5, y: at.y + 0.5, z: at.z + 0.5 },
-          stack,
-        }))
-        const drops = [...blockDrops, ...contentsDrops]
+        const drops = blockDrops
         const outside = firstOutsideAddressableCells(drops.flatMap((entity) => positionsOfWrite({ _tag: 'entity', entity })))
         if (outside !== undefined) return rejectMutation(client, message, 'out-of-bounds', 'invalid-mutation', outside)
         return receiveFromResult(Result.map(
@@ -5680,11 +5715,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             poweredRails.delete(positionKey(at))
             levers.delete(positionKey(at))
             disturbFallingBlocks([at])
-            if (brokenBlock === 'furnace') furnaces.delete(furnaceId)
-            else if (brokenBlock === 'brewing_stand') brewingStands.delete(brewingKey)
             notifyStateChanged()
             broadcastFrame(committed.success.frame)
-            for (const drop of drops) broadcast({ _tag: 'EntitySpawnDelta', world: worldId, revision, entity: drop })
+            for (const drop of [...drops, ...committed.success.drops]) broadcast({ _tag: 'EntitySpawnDelta', world: worldId, revision, entity: drop })
             for (const frame of brewingFrames) broadcastFrame(frame)
             if (containerKindForBlock(brokenBlock) !== undefined || brokenBlock === 'furnace' || brokenBlock === 'brewing_stand') broadcast(authoritativeSnapshot())
             const sleepEvents = sleepAuthority.reconcile()
@@ -6028,7 +6061,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           if (Result.isFailure(committed)) return Result.fail(committed.failure)
           plannedBlocks.clear()
           const delta = committed.success
-          postPersistenceSends.push(() => broadcastFrame(delta.frame))
+          const dropRevision = revision + 1
+          postPersistenceSends.push(() => broadcastBlockCommit(delta, dropRevision))
           return Result.succeed(undefined)
         },
         undo,
@@ -6364,7 +6398,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         Result.getOrThrow(advanceRevision())
         stateChanged = true
         const delta = fallingCommit.success
-        postPersistenceSends.push(() => broadcastFrame(delta.frame))
+        const dropRevision = revision
+        postPersistenceSends.push(() => broadcastBlockCommit(delta, dropRevision))
       }
 
       const agedEntities: AuthoritativeDelta[] = []
