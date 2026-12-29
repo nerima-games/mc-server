@@ -74,6 +74,7 @@ export type WitherRenderDescriptor = Readonly<{
 
 export type WitherExplosion = Readonly<{
   position: Position
+  blockCenter?: Position
   power: number
   destroysResistantBlocks: boolean
 }>
@@ -88,6 +89,24 @@ const RANGED_INTERVAL_SECS = 2
 const MELEE_INTERVAL_SECS = 1
 const MELEE_RANGE = 2.25
 const MELEE_DAMAGE = 8
+
+const blockCenterBeforeEntry = (from: Position, to: Position): Result.Result<Position | undefined, Brand.BrandError> => {
+  const cells = { x: Math.floor(to.x), y: Math.floor(to.y), z: Math.floor(to.z) }
+  let enteringAxis: 'x' | 'y' | 'z' | undefined
+  let latestEntry = -Infinity
+  for (const axis of ['x', 'y', 'z'] as const) {
+    if (Math.floor(from[axis]) === cells[axis]) continue
+    const step = to[axis] > from[axis] ? 1 : -1
+    const entry = (cells[axis] + (step < 0 ? 1 : 0) - from[axis]) / (to[axis] - from[axis])
+    if (entry > latestEntry) {
+      latestEntry = entry
+      enteringAxis = axis
+    }
+  }
+  if (enteringAxis === undefined) return Result.succeed(undefined)
+  cells[enteringAxis] -= to[enteringAxis] > from[enteringAxis] ? 1 : -1
+  return makePosition({ x: cells.x + 0.5, y: cells.y + 0.5, z: cells.z + 0.5 })
+}
 const SKULL_MAX_AGE_SECS = 12
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -399,9 +418,13 @@ export const advanceWitherRuntime = (
     const position = nextPosition.success
     const ageSecs = skull.ageSecs + movementDelta
     const hitPlayer = distance(position, targetHead) <= 0.8
-    if (hitPlayer || skullHitsWorld(skull, position)) {
+    const hitWorld = !hitPlayer && skullHitsWorld(skull, position)
+    if (hitPlayer || hitWorld) {
+      const blockCenter = hitWorld ? blockCenterBeforeEntry(skull.position, position) : Result.succeed(undefined)
+      if (Result.isFailure(blockCenter)) return Result.fail(blockCenter.failure)
       explosions.push({
         position,
+        ...(blockCenter.success === undefined ? {} : { blockCenter: blockCenter.success }),
         power: skull.descriptor.explosivePower,
         destroysResistantBlocks: skull.descriptor.destroysResistantBlocks,
       })

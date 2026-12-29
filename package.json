@@ -49,11 +49,11 @@
     "prepublishOnly": "pnpm verify && pnpm package:verify"
   },
   "dependencies": {
-    "@nerima-games/mc-kernel": "0.24.0",
+    "@nerima-games/mc-kernel": "0.26.0",
     "@nerima-games/mc-physics": "0.7.0",
-    "@nerima-games/mc-sim": "0.22.0",
+    "@nerima-games/mc-sim": "0.24.0",
     "@nerima-games/mc-worldgen": "0.16.0",
-    "@nerima-games/mx-gameplay": "0.27.0",
+    "@nerima-games/mx-gameplay": "0.31.0",
     "@nerima-games/mx-multiplayer": "0.21.0",
     "@nerima-games/mx-redstone": "0.7.1",
     "effect": "4.0.5",

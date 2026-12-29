@@ -33,7 +33,7 @@ import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, ty
 import { aabbOfCollisionShape, blockAABB, centreOfFoot, collidesWith, entityAABB, FootY, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
 import { ContainerSlotSchema, applyRedstoneHostEvents, type RedstoneWorldRuntimeService, type RedstoneHostLookup, type RedstoneHostWritePort, PistonBlockOffsetSchema, pistonPositionAt, validatePistonPlan, type PistonCellRead, type PistonMovementPlan } from '@nerima-games/mx-redstone'
 import { blockIndex, readBlock, type Chunk, type ChunkWithBlockStates, CHUNK_HEIGHT, CHUNK_VOLUME, END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, getBlockAt, nearestStrongholdSite, NoiseSeed as WorldgenNoiseSeed, type ChunkSource, type ChunkStoreApi, type ChunkStoreError, type ChunkPersistenceError, type Dimension, type ChunkBiomeType, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
-import { advanceFurnace, DEFAULT_TICK_DURATION, durability, durabilityForItem, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
+import { advanceFurnace, DEFAULT_TICK_DURATION, durability, durabilityForItem, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, explosionBlockOf, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
 import {
   BLAZE_KIND,
   BLAZE_XP_REWARD,
@@ -312,8 +312,9 @@ export type MultiplayerServerCoreFailure =
   | Readonly<{ _tag: 'WitherRuntimeFailure'; operation: WitherOperation; failure: WitherRuntimeFailure }>
   | Readonly<{ _tag: 'FurnaceAdvanceFailure'; failure: FurnaceAdvanceFailure }>
   | Readonly<{ _tag: 'ExplosionPlanFailure'; failure: ExplosionPlanFailure }>
+  | Readonly<{ _tag: 'ExplosionBlockFailure'; failure: ResultFailure<ReturnType<typeof explosionBlockOf>> }>
   | Readonly<{ _tag: 'BlockRegistryFailure'; failure: BlockRegistryFailure }>
-  | Readonly<{ _tag: 'BlockRegistryLookupFailure'; operation: 'environmental-contact' | 'falling-block' | 'block-break' | 'collision'; block: string }>
+  | Readonly<{ _tag: 'BlockRegistryLookupFailure'; operation: 'environmental-contact' | 'falling-block' | 'block-break' | 'collision' | 'explosion'; block: string }>
   | Readonly<{ _tag: 'BlockIdFailure'; failure: BlockIdFailure }>
   | Readonly<{ _tag: 'UnresolvedBlockId'; blockId: number }>
   | Readonly<{ _tag: 'CameraPoseFailure'; operation: 'target' | 'forward'; failure: CameraOperationFailure }>
@@ -6352,6 +6353,14 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
     }
 
+    const explosionBlockAt = (at: BlockPos, blueSkull: boolean) => Result.gen(function* () {
+      if (!isInBounds(at) || !world.isLoaded(at)) return undefined
+      const block = yield* blockAt(at)
+      const id = overrideBlockId(block)
+      if (Option.isNone(id)) return yield* Result.fail({ _tag: 'BlockRegistryLookupFailure', operation: 'explosion', block: block ?? 'air' } as const)
+      return yield* Result.mapError(explosionBlockOf(id.value, { blueSkull }), (failure) => ({ _tag: 'ExplosionBlockFailure', failure } as const))
+    })
+
     const protectedTickDamage = (player: PlayerId, damage: number, changed: Set<PlayerId>): number => {
       const current = statusEffects.get(player) ?? emptyStatusEffectState()
       const validated = Result.getOrThrow(Schema.decodeUnknownResult(ValidatedStatusEffectStateSchema)(current))
@@ -6417,16 +6426,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const centerPosition = Result.getOrThrow(positionFromNumbers(center.x, center.y, center.z))
           let blockReadFailure: MultiplayerServerCoreFailure | undefined
           const blockReader = (position: BlockPos) => {
-            if (!isInBounds(position) || !world.isLoaded(position)) return undefined
-            const block = blockAt(position)
+            const block = explosionBlockAt(position, false)
             if (Result.isFailure(block)) {
               blockReadFailure ??= block.failure
               return undefined
             }
-            return block.success === null ? { resistance: 0, destructible: false } : {
-              resistance: 1,
-              destructible: block.success !== 'bedrock',
-            }
+            return block.success
           }
           const planResult = planExplosion({
             center: centerPosition,
@@ -6990,18 +6995,14 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
             if (discardExplosions) continue
             let explosionBlockReadFailure: MultiplayerServerCoreFailure | undefined
             const blockReader = (position: BlockPos) => {
-              if (!isInBounds(position) || !world.isLoaded(position)) return undefined
-              const block = blockAt(position)
+              const block = explosionBlockAt(position, explosion.destroysResistantBlocks)
               if (Result.isFailure(block)) {
                 explosionBlockReadFailure ??= block.failure
                 return undefined
               }
-              return block.success === null ? { resistance: 0, destructible: false } : {
-                resistance: explosion.destroysResistantBlocks ? 0 : 1,
-                destructible: block.success !== 'bedrock',
-              }
+              return block.success
             }
-            const planResult = planExplosion({ center: explosion.position, radius: explosion.power, seed: revision + witherRevision, blocks: blockReader, entities: [] })
+            const planResult = planExplosion({ center: explosion.blockCenter ?? explosion.position, radius: explosion.power, seed: revision + witherRevision, blocks: blockReader, entities: [] })
             if (explosionBlockReadFailure !== undefined) return failWitherStep(explosionBlockReadFailure)
             if (Result.isFailure(planResult)) {
               return failWitherStep({ _tag: 'ExplosionPlanFailure', failure: planResult.failure })
