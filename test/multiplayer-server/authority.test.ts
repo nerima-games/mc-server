@@ -2863,10 +2863,65 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.persisted).toEqual([])
   })
 
+  it.each(['anvil', 'enchanting'] as const)('rejects %s without a nearby facility without changing state', (kind) => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      inventories: [{ player: playerId('alice'), state: { slots: [
+        { item: 'iron_boots', count: 1, durability: { current: 195, max: 195 } },
+        { item: 'lapis_lazuli', count: 3 }, null,
+      ], selectedSlot: 0 } }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
+      enchantments: [{ player: playerId('alice'), seed: 75, items: [] }],
+    })
+    const before = fixture.server.snapshot()
+    const result = kind === 'anvil'
+      ? fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'missing', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Hunter' })
+      : fixture.receiveEnchanting({ _tag: 'EnchantingCommand', commandId: 'missing', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0 })
+    expect(result).toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(fixture.server.snapshot()).toEqual(before)
+    expect(fixture.persisted).toEqual([])
+  })
+
+  it('rejects an anvil beyond reach without changing state', () => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [...state.blocks, { at: { x: 7, y: 64, z: 0 }, block: 'anvil' }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
+    })
+    const before = fixture.server.snapshot()
+    expect(fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'far', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }))
+      .toEqual({ accepted: false, reason: 'invalid-command' })
+    expect(fixture.server.snapshot()).toEqual(before)
+    expect(fixture.persisted).toEqual([])
+  })
+
+  it('accepts an anvil reachable from the eyes above the player', () => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [...state.blocks, { at: { x: 0, y: 70, z: 0 }, block: 'anvil' }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
+    })
+    expect(fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'high', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }).accepted).toBe(true)
+  })
+
+  it('accepts an anvil exactly five blocks from an integer eye coordinate on the negative side', () => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [...state.blocks, { at: { x: -6, y: 65, z: 0 }, block: 'anvil' }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
+    })
+    expect(fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'boundary', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }).accepted).toBe(true)
+  })
+
   it('authorizes anvil repair and naming exactly once', () => {
     const state = initialState()
     const fixture = makeFixture({
       ...state,
+      blocks: [...state.blocks, { at: { x: 0, y: 64, z: 1 }, block: 'anvil' }],
       vitals: [{
         player: playerId('alice'),
         state: { health: 3, hunger: 2, experience: 16 },
@@ -2914,8 +2969,16 @@ describe('multiplayer server authoritative state', () => {
       anvilNames: [{ player: 'alice', names: [{ slot: 0, name: 'Hunter' }] }],
     })
 
+    expect(fixture.receive({
+      _tag: 'BlockBreak', player: playerId('alice'), world: worldId('world-1'), at: { x: 0, y: 64, z: 1 },
+    }).accepted).toBe(true)
+    const afterBreak = fixture.server.snapshot()
+    fixture.sent.length = 0
     expect(fixture.receiveAnvil(command).accepted).toBe(true)
-    expect(fixture.persisted).toHaveLength(1)
+    expect(fixture.sent.map(decodeAnvilWireMessage)).toContainEqual({
+      _tag: 'AnvilCommandResult', commandId: 'anvil-1', accepted: true, revision: 5,
+    })
+    expect(fixture.server.snapshot()).toEqual(afterBreak)
     expect(fixture.receiveAnvil({ ...command, commandId: 'anvil-spoof', player: 'bob', expectedRevision: 5 }))
       .toEqual({ accepted: false, reason: 'identity-spoof' })
   })
@@ -2924,6 +2987,7 @@ describe('multiplayer server authoritative state', () => {
     const state = initialState()
     const fixture = makeFixture({
       ...state,
+      blocks: [...state.blocks, { at: { x: 0, y: 64, z: 1 }, block: 'enchanting_table' }],
       inventories: [{
         player: playerId('alice'),
         state: {
@@ -5636,9 +5700,10 @@ describe('the durability of items a death drops', () => {
   }
 
   it('drops a weapon that was worn and then repaired at its repaired durability', () => {
-    const fixture = makeFixture(holding([
+    const state = holding([
       { item: 'iron_sword', count: 1, durability: { current: 250, max: 250 } }, { item: 'iron_ingot', count: 4 }, null,
-    ]))
+    ])
+    const fixture = makeFixture({ ...state, blocks: [...state.blocks, { at: { x: 0, y: 64, z: 1 }, block: 'anvil' }] })
     expect(fixture.server.connect('socket-b', () => undefined)).toBe(true)
     expect(fixture.server.receive('socket-b', frame({
       _tag: 'PlayerJoin', player: playerId('bob'), name: playerName('Bob'), at: { x: 0, y: 64, z: 0 },
