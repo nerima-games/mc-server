@@ -910,11 +910,13 @@ interface MutableFurnaceState {
   cookTicks: number
 }
 
+type ServerDelta = AuthoritativeDelta | Readonly<{ _tag: 'DeathMetadata'; player: PlayerId; anvil: PlayerAnvilNamesDelta; enchanting: PlayerEnchantmentsDelta }>
+
 type CommandDecision =
   | Readonly<{ accepted: false; reason: CommandRejectionReason; failure?: MultiplayerServerCoreFailure }>
   | Readonly<{
       accepted: true
-      deltas: (revision: number) => ReadonlyArray<AuthoritativeDelta>
+      deltas: (revision: number) => ReadonlyArray<ServerDelta>
       messages?: (revision: number) => ReadonlyArray<NetworkMessage>
       frames?: ReadonlyArray<WireText>
       worldSnapshotRequired?: boolean
@@ -1849,6 +1851,17 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       items: state.items,
     }
   }
+  const publishDelta = (delta: ServerDelta): void => {
+    if (delta._tag !== 'DeathMetadata') {
+      broadcast(delta)
+      return
+    }
+    for (const client of clients.values()) {
+      if (client.playerId !== delta.player) continue
+      sendAnvil(client, delta.anvil)
+      sendEnchanting(client, delta.enchanting)
+    }
+  }
   const transferAnvilNames = (player: PlayerId): RealmTransferPlayer['anvilNames'] => {
     const names = anvilNames.get(player)
     return names === undefined
@@ -2063,17 +2076,22 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     return Number.isFinite(distance) && distance <= BLOCK_INTERACTION_RANGE
   }
 
+  const isFacilityWithinReach = (player: MutablePlayer, at: BlockPos): boolean => {
+    const eye = { x: player.at.x, y: player.at.y + EYE_LEVEL_OFFSET, z: player.at.z }
+    const gap = (point: number, cell: number): number => Math.max(cell - point, 0, point - (cell + 1))
+    return Math.hypot(gap(eye.x, at.x), gap(eye.y, at.y), gap(eye.z, at.z)) <= BLOCK_INTERACTION_RANGE
+  }
+
   const hasReachableFacility = (player: MutablePlayer, facility: 'anvil' | 'enchanting_table'): Result.Result<boolean, MultiplayerServerCoreFailure> => {
     const eye = { x: player.at.x, y: player.at.y + EYE_LEVEL_OFFSET, z: player.at.z }
     const minX = Math.ceil(eye.x - BLOCK_INTERACTION_RANGE) - 1
     const minY = Math.ceil(eye.y - BLOCK_INTERACTION_RANGE) - 1
     const minZ = Math.ceil(eye.z - BLOCK_INTERACTION_RANGE) - 1
-    const gap = (point: number, cell: number): number => Math.max(cell - point, 0, point - (cell + 1))
     for (let dx = 0; dx < 12; dx += 1) {
       for (let dy = 0; dy < 12; dy += 1) {
         for (let dz = 0; dz < 12; dz += 1) {
           const at = { x: minX + dx, y: minY + dy, z: minZ + dz }
-          if (!isInBounds(at) || Math.hypot(gap(eye.x, at.x), gap(eye.y, at.y), gap(eye.z, at.z)) > BLOCK_INTERACTION_RANGE) continue
+          if (!isInBounds(at) || !isFacilityWithinReach(player, at)) continue
           const block = blockAt(at)
           if (Result.isFailure(block)) return Result.fail(block.failure)
           if (block.success === facility) return Result.succeed(true)
@@ -2276,7 +2294,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const block = blockAt(at)
     if (Result.isFailure(block)) return Result.fail(block.failure)
     if (actor.world !== worldId || block.success !== expectedBlock) return Result.succeed('invalid-command')
-    return Result.succeed(isBlockWithinReach(actor, at) ? null : 'out-of-range')
+    return Result.succeed(isFacilityWithinReach(actor, at) ? null : 'out-of-range')
   }
 
   const persistentState = (): MultiplayerServerState => ({
@@ -2749,8 +2767,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const applyPlayerDeaths = (
     deaths: ReadonlyArray<PlayerId>,
     nextRevision: number,
-  ): ReadonlyArray<AuthoritativeDelta> => {
-    const deltas: AuthoritativeDelta[] = []
+  ): ReadonlyArray<ServerDelta> => {
+    const deltas: ServerDelta[] = []
     for (const player of deaths) {
       const presence = players.get(player)
       const inventory = inventories.get(player)
@@ -2804,6 +2822,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         player,
         state: inventorySnapshot(inventory),
       })
+      deltas.push({ _tag: 'DeathMetadata', player, anvil: { ...anvilNamesDelta(player), revision: nextRevision }, enchanting: { ...enchantmentsDelta(player), revision: nextRevision } })
     }
     return deltas
   }
@@ -4272,7 +4291,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       options.onNetherPortalUse?.(clientId, message)
       return { accepted: true, message }
     }
-    for (const delta of deltas) broadcast(delta)
+    for (const delta of deltas) publishDelta(delta)
     if (message._tag === 'PlayerInventoryCommand' || message._tag === 'EntityPickupCommand' || message._tag === 'EntityAttackCommand' || message._tag === 'PlayerAttackCommand') {
       sendAnvil(client, anvilNamesDelta(message.player))
       sendEnchanting(client, enchantmentsDelta(message.player))
@@ -4913,7 +4932,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       ]
       notifyStateChanged()
       sendPlayerDamage(client, result)
-      for (const delta of deltas) broadcast(delta)
+      for (const delta of deltas) publishDelta(delta)
       if (effectsFrame !== undefined && Result.isSuccess(effectsFrame)) broadcastFrame(effectsFrame.success)
       return { accepted: true, message: playerDamageMessage }
     }
@@ -5243,6 +5262,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       playerVitals.health = nextHealth
       notifyStateChanged()
       broadcastFrame(inventoryFrame.success)
+      if (source.count === 1) {
+        sendAnvil(client, anvilNamesDelta(playerId))
+        sendEnchanting(client, enchantmentsDelta(playerId))
+      }
       for (const encoded of effectsFrames) broadcastFrame(encoded)
       for (const encoded of encodedVitals.success) broadcastFrame(encoded)
       cacheBrewingResult(playerId, resultKey, fingerprint, result)
@@ -5936,8 +5959,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     let worldSnapshotRequired = false
     const postPersistenceSends: Array<() => void> = []
     const orderedDeltaSends: Array<() => void> = []
-    const queueDelta = (...deltas: ReadonlyArray<AuthoritativeDelta>): void => {
-      for (const delta of deltas) orderedDeltaSends.push(() => broadcast(delta))
+    const queueDelta = (...deltas: ReadonlyArray<ServerDelta>): void => {
+      for (const delta of deltas) orderedDeltaSends.push(() => publishDelta(delta))
     }
     const changedFurnaces: MutableFurnaceState[] = []
     // The time delta carries the revision after the furnace step, so the time step leaves it pending until then, or

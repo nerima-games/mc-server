@@ -2231,6 +2231,22 @@ describe('multiplayer server authoritative state', () => {
     }))
   })
 
+  it('clears inventory metadata for the client when a player dies', () => {
+    const state = initialState()
+    const enchantedBoots = { item: 'iron_boots' as const, durability: { current: 195, max: 195 }, enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }] }
+    const fixture = makeFixture({
+      ...state,
+      vitals: [{ player: playerId('alice'), state: { health: 1, hunger: 2, experience: 7 } }],
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'iron_boots', count: 1, durability: { current: 195, max: 195 } }], selectedSlot: 0 } }],
+      anvilNames: [{ player: playerId('alice'), names: [{ slot: 0, name: 'Traveler' }] }],
+      enchantments: [{ player: playerId('alice'), seed: 42, items: [{ slot: 0, item: enchantedBoots }] }],
+    })
+    fixture.sent.length = 0
+    expect(fixture.receiveDamage({ _tag: 'PlayerDamageCommand', commandId: 'lethal-inventory-metadata', player: 'alice', world: 'world-1', expectedRevision: 4, amount: 1 }).accepted).toBe(true)
+    expect(fixture.sent.map(decodeAnvilWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerAnvilNamesDelta', player: 'alice', names: [] }))
+    expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerEnchantmentsDelta', player: 'alice', items: [] }))
+  })
+
   it('drops equipped armor with its metadata, and clears the equipment slot, when the wearer dies', () => {
     const state = initialState()
     const enchantedBoots = {
@@ -4857,6 +4873,19 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.receive({ ...command, commandId: commandId('mount-cart'), expectedRevision: 4, action: 'mount' }).accepted).toBe(true)
     expect(fixture.receive({
       ...command, commandId: commandId('move-cart'), expectedRevision: 5, action: { _tag: 'move', direction: 'forward' },
+    }).accepted).toBe(accepted)
+  })
+
+  it.each([[5, true], [6, false]] as const)('checks facility reach at x=%i', (x, accepted) => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [{ at: { x, y: 65, z: 0 }, block: 'chest' }],
+      containers: [{ containerId: `overworld:${String(x)},65,0`, kind: 'chest', slots: Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null) }],
+    }, { x: 0, y: 64, z: 0.5 })
+    expect(fixture.receive({
+      _tag: 'ContainerCommand', commandId: commandId(`reach-${String(x)}`), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, containerId: `world-1:${String(x)},65,0`, action: { _tag: 'open' },
     }).accepted).toBe(accepted)
   })
 
