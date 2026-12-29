@@ -3253,7 +3253,7 @@ describe('multiplayer server authoritative state', () => {
     ['melee', witherState('world-1', 'airborne'), 1_000],
     ['explosion', witherState('world-1', 'charging'), 100],
   ] as const)('applies atomic player death handling to Wither %s damage', (_kind, wither, elapsedMs) => {
-    const fixture = makeFixture({ ...initialState(), wither })
+    const fixture = makeFixture({ ...initialState(), blocks: [], containers: [], furnaces: [], wither })
     fixture.sent.length = 0
 
     fixture.server.tick(elapsedMs)
@@ -3282,6 +3282,18 @@ describe('multiplayer server authoritative state', () => {
     fixture.server.tick(100)
 
     expect(messages(fixture.sent).some((message) => message._tag === 'PlayerVitalsDelta' || message._tag === 'EntitySpawnDelta')).toBe(false)
+  })
+
+  it('keeps local blocks and their contents when a Wither explodes in another dimension', () => {
+    const state = initialState()
+    const fixture = makeFixture({ ...state, wither: witherState('nether', 'charging') })
+
+    fixture.server.tick(100)
+
+    const saved = fixture.persisted.at(-1)
+    expect(saved?.blocks).toEqual(state.blocks)
+    expect(saved?.containers).toEqual(state.containers)
+    expect(saved?.furnaces).toEqual(state.furnaces)
   })
 
   it('applies Wither explosion damage across the full gameplay blast diameter', () => {

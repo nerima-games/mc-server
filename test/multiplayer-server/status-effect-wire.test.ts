@@ -20,12 +20,15 @@ import { makeMultiplayerServerCore, type MultiplayerServerState } from '../../ap
 import { makeMultiplayerServerCoreParts } from '../../apps/multiplayer-server/entrypoints/core-parts'
 import { replicatedOwners } from './codec'
 import { floorTerrain } from './terrain'
+import { decodeAnvilWireMessage } from '../../apps/multiplayer-shared/anvil-network'
+import { decodeEnchantingWireMessage } from '../../apps/multiplayer-shared/enchanting-network'
 
 const airTerrain = floorTerrain(0, 'air')
 
 const frame = (message: NetworkMessage): WireText => Result.getOrThrow(encodeFrame(message))
 const messages = (frames: ReadonlyArray<WireText>): ReadonlyArray<NetworkMessage> =>
-  frames.map((wire) => Result.getOrThrow(decodeFrame(wire, replicatedOwners)))
+  frames.filter((wire) => decodeAnvilWireMessage(wire) === undefined && decodeEnchantingWireMessage(wire) === undefined)
+    .map((wire) => Result.getOrThrow(decodeFrame(wire, replicatedOwners)))
 
 const visibleTypes: ReadonlyArray<StatusEffectType> = ['poison', 'regeneration', 'speed', 'hunger', 'nausea', 'resistance', 'fire_resistance']
 

@@ -7106,7 +7106,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
               const damageAmount = Result.getOrThrow(explosionDamageAmount(explosion.power, distance))
               if (damageAmount > 0) damageSteps.push({ player, playerVitals, amount: damageAmount })
             }
-            for (const position of planResult.success.destroyedBlocks) {
+            for (const position of dimension === worldId ? planResult.success.destroyedBlocks : []) {
               stepUndo.destroyBlock(position)
               worldChanged = true
             }
