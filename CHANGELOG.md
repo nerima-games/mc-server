@@ -1,5 +1,23 @@
 # @nerima-games/mc-server
 
+## 0.6.1
+
+### Patch Changes
+
+- Preserve stored contents when block writes replace containers and furnaces, and prevent Wither explosions in other worlds from destroying local blocks.
+
+- Notify clients when block writes destroy a brewing stand.
+
+- Correct facility reach and synchronize item metadata after death or drinking.
+
+- Require a nearby anvil or enchanting table for multiplayer commands.
+
+- Prevent pistons from moving server-owned storage blocks.
+
+- Keep levers and powered rails with position-dependent state immovable by pistons.
+
+- Use the entry face for wither skull explosions against blocks.
+
 ## 0.6.0
 
 ### Minor Changes
