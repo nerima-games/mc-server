@@ -11,6 +11,8 @@ export interface EnchantingCommand {
   readonly expectedRevision: number
   readonly slot: number
   readonly offer: 0 | 1 | 2
+  readonly at: Readonly<{ x: number; y: number; z: number }>
+  readonly bookshelfCount: number
 }
 
 export type EnchantingCommandResult = Readonly<{
@@ -19,7 +21,7 @@ export type EnchantingCommandResult = Readonly<{
   revision: number
 } & (
   | { accepted: true; reason?: never }
-  | { accepted: false; reason: 'stale-revision' | 'unauthorized-player' | 'wrong-world' | 'invalid-command' | 'no-item' | 'invalid-item' | 'incompatible-item' | 'conflicting-enchantment' | 'insufficient-level' | 'insufficient-lapis' }
+  | { accepted: false; reason: 'stale-revision' | 'unauthorized-player' | 'wrong-world' | 'invalid-command' | 'no-item' | 'invalid-item' | 'incompatible-item' | 'conflicting-enchantment' | 'insufficient-level' | 'insufficient-lapis' | 'bookshelf-count-mismatch' }
 )>
 
 export interface PlayerEnchantmentsDelta {
@@ -61,7 +63,7 @@ const isSeed = (value: unknown): value is number =>
 const isReason = (value: unknown): value is Extract<EnchantingCommandResult, { accepted: false }>['reason'] =>
   value === 'stale-revision' || value === 'unauthorized-player' || value === 'wrong-world' || value === 'invalid-command'
   || value === 'no-item' || value === 'invalid-item' || value === 'incompatible-item' || value === 'conflicting-enchantment'
-  || value === 'insufficient-level' || value === 'insufficient-lapis'
+  || value === 'insufficient-level' || value === 'insufficient-lapis' || value === 'bookshelf-count-mismatch'
 
 const decodeItems = (value: unknown): PlayerEnchantmentsDelta['items'] | undefined => {
   if (!Array.isArray(value) || value.length > ENCHANTING_SLOT_COUNT) return undefined
@@ -101,13 +103,17 @@ export const decodeEnchantingWireMessage = (wire: WireText): EnchantingWireMessa
       ? { _tag: 'PlayerEnchantmentsDelta', world, revision, player, seed, items }
       : undefined
   }
-  if (value['_tag'] !== 'EnchantingCommand' || !hasExactlyKeys(value, ['_tag', 'commandId', 'player', 'world', 'expectedRevision', 'slot', 'offer'])) return undefined
+  if (value['_tag'] !== 'EnchantingCommand' || !hasExactlyKeys(value, ['_tag', 'commandId', 'player', 'world', 'expectedRevision', 'slot', 'offer', 'at', 'bookshelfCount'])) return undefined
   const player = value['player']
   const world = value['world']
   const expectedRevision = value['expectedRevision']
   const slot = value['slot']
   const offer = value['offer']
+  const at = value['at']
+  const bookshelfCount = value['bookshelfCount']
   return isIdentifier(commandId) && isIdentifier(player) && isIdentifier(world) && isRevision(expectedRevision) && isSlot(slot) && isOffer(offer)
-    ? { _tag: 'EnchantingCommand', commandId, player, world, expectedRevision, slot, offer }
+    && isRecord(at) && hasExactlyKeys(at, ['x', 'y', 'z']) && typeof at['x'] === 'number' && Number.isSafeInteger(at['x']) && typeof at['y'] === 'number' && Number.isSafeInteger(at['y']) && typeof at['z'] === 'number' && Number.isSafeInteger(at['z'])
+    && typeof bookshelfCount === 'number' && Number.isSafeInteger(bookshelfCount) && bookshelfCount >= 0 && bookshelfCount <= 15
+    ? { _tag: 'EnchantingCommand', commandId, player, world, expectedRevision, slot, offer, at: { x: at['x'], y: at['y'], z: at['z'] }, bookshelfCount }
     : undefined
 }

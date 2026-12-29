@@ -29,11 +29,11 @@ import {
   SurvivalAuthority,
   type SurvivalEvent,
 } from '@nerima-games/mx-multiplayer'
-import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, resolvedBlockOfId, type ResolvedBlock, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, foodDefinitionOf, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
+import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, resolvedBlockOfId, type ResolvedBlock, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, foodDefinitionOf, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, RandomSeed, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
 import { aabbOfCollisionShape, blockAABB, centreOfFoot, collidesWith, entityAABB, FootY, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
 import { ContainerSlotSchema, applyRedstoneHostEvents, type RedstoneWorldRuntimeService, type RedstoneHostLookup, type RedstoneHostWritePort, PistonBlockOffsetSchema, pistonPositionAt, validatePistonPlan, type PistonCellRead, type PistonMovementPlan } from '@nerima-games/mx-redstone'
 import { blockIndex, readBlock, type Chunk, type ChunkWithBlockStates, CHUNK_HEIGHT, CHUNK_VOLUME, END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, getBlockAt, nearestStrongholdSite, NoiseSeed as WorldgenNoiseSeed, type ChunkSource, type ChunkStoreApi, type ChunkStoreError, type ChunkPersistenceError, type Dimension, type ChunkBiomeType, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
-import { advanceFurnace, DEFAULT_TICK_DURATION, durability, durabilityForItem, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, explosionBlockOf, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
+import { countEnchantmentTableBookshelves, advanceFurnace, DEFAULT_TICK_DURATION, durability, durabilityForItem, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, explosionBlockOf, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
 import {
   BLAZE_KIND,
   BLAZE_XP_REWARD,
@@ -120,7 +120,8 @@ import {
   applyEnchantmentOffer,
   advanceEnderDragonEncounter,
   decodeEnchantedItem,
-  enchantmentOffers,
+  EnchantmentBookshelfCountSchema,
+  generateEnchantmentTableOffersForItem,
   decodeEnderDragonEncounterSnapshot,
   damageEnderDragonByPlayer,
   initialEnderDragonEncounter,
@@ -4831,6 +4832,41 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const presence = players.get(playerId)
       const playerVitals = vitals.get(playerId)
       if (inventory === undefined || presence === undefined || playerVitals === undefined || playerVitals.health <= 0) return rejectEnchanting('invalid-command')
+      const { at } = command
+      if (!isInBounds(at) || !isFacilityWithinReach(presence, at)) return rejectEnchanting('invalid-command')
+      const facility = blockAt(at)
+      if (Result.isFailure(facility)) return rejectEnchanting('invalid-command', 'invalid-command', facility.failure)
+      if (facility.success !== 'enchanting_table') return rejectEnchanting('invalid-command')
+      if (![at.x - 2, at.x + 2, at.y + 1, at.z - 2, at.z + 2].every(Number.isSafeInteger)) return rejectEnchanting('invalid-command')
+      const tablePosition = Schema.decodeUnknownResult(BlockPositionSchema)(at)
+      if (Result.isFailure(tablePosition)) return rejectEnchanting('invalid-command')
+      const shelfCells = new Map<string, BlockId>()
+      for (let dx = -2; dx <= 2; dx += 1) {
+        for (let dz = -2; dz <= 2; dz += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== 2) continue
+          for (let dy = 0; dy <= 1; dy += 1) {
+            for (const cell of [
+              { x: at.x + Math.trunc(dx / 2), y: at.y + dy, z: at.z + Math.trunc(dz / 2) },
+              { x: at.x + dx, y: at.y + dy, z: at.z + dz },
+            ]) {
+              const key = positionKey(cell)
+              if (shelfCells.has(key)) continue
+              const block = blockAt(cell)
+              if (Result.isFailure(block)) return rejectEnchanting('invalid-command', 'invalid-command', block.failure)
+              if (block.success !== null && !isBlockType(block.success)) return rejectEnchanting('invalid-command')
+              const id = block.success === null ? Option.some(AIR_BLOCK_ID) : blockIdOf(block.success)
+              if (Option.isNone(id)) return rejectEnchanting('invalid-command')
+              shelfCells.set(key, id.value)
+            }
+          }
+        }
+      }
+      const counted = countEnchantmentTableBookshelves({
+        tablePosition: tablePosition.success,
+        blockIdAt: (position) => Option.getOrThrow(Option.fromNullishOr(shelfCells.get(positionKey(position)))),
+      })
+      if (Result.isFailure(counted)) return rejectEnchanting('invalid-command')
+      if (counted.success !== command.bookshelfCount) return rejectEnchanting('bookshelf-count-mismatch')
       const stack = inventory.slots[command.slot]
       if (stack === null || stack === undefined) return rejectEnchanting('no-item')
       if (!isItemType(stack.item)) return rejectEnchanting('invalid-item')
@@ -4852,15 +4888,18 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         (total, candidate) => total + (candidate?.item === 'lapis_lazuli' ? candidate.count : 0),
         0,
       )
-      // The seed is a load-validated 32-bit integer or an offer result, and the bookshelf count is a literal.
-      const offers = Result.getOrThrow(enchantmentOffers(current.seed, 15))
+      const seed = RandomSeed.result(current.seed)
+      const bookshelfCount = Schema.decodeUnknownResult(EnchantmentBookshelfCountSchema)(counted.success)
+      if (Result.isFailure(seed) || Result.isFailure(bookshelfCount)) return rejectEnchanting('invalid-command')
+      const offers = generateEnchantmentTableOffersForItem(item.value.item, seed.success, bookshelfCount.success)
+      if (Result.isFailure(offers)) return rejectEnchanting('invalid-command')
       const outcome = applyEnchantmentOffer({
         seed: current.seed,
-        bookshelfCount: 15,
+        bookshelfCount: counted.success,
         playerLevel: levelForTotalExperience(totalExperienceResult.success),
         lapis,
         item: item.value,
-      }, offers[command.offer])
+      }, offers.success[command.offer])
       if (!outcome.ok) {
         const reason: Extract<EnchantingCommandResult, { accepted: false }>['reason'] =
           outcome.reason === 'invalid_state' || outcome.reason === 'invalid_offer'
@@ -4889,9 +4928,6 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const updatedTotalExperience = totalExperienceAtLevel(experienceLevelResult.success)
       const reserved = revisionAfter(1)
       if (Result.isFailure(reserved)) return rejectEnchanting('invalid-command', 'invalid-command', reserved.failure)
-      const facility = hasReachableFacility(presence, 'enchanting_table')
-      if (Result.isFailure(facility)) return rejectEnchanting('invalid-command', 'invalid-command', facility.failure)
-      if (!facility.success) return rejectEnchanting('invalid-command')
       let remainingLapis = lapis - outcome.state.lapis
       for (let slot = 0; slot < inventory.slots.length && remainingLapis > 0; slot += 1) {
         const candidate = inventory.slots[slot]
