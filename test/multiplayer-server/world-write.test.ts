@@ -52,6 +52,7 @@ type FixtureOptions = Readonly<{
   state?: Partial<MultiplayerServerState>
   source?: ChunkSource
   dimension?: 'overworld' | 'end'
+  spawnAt?: Readonly<{ x: number; y: number; z: number }>
 }>
 const makeFixture = (options: FixtureOptions = {}) => {
   const states: Array<MultiplayerServerState> = []
@@ -81,7 +82,7 @@ const makeFixture = (options: FixtureOptions = {}) => {
     allowedBlocks: new Set(['stone', 'sand', 'gravel', 'redstone_lamp', 'oak_log', 'tnt']),
     chunkSource: options.source === undefined ? airTerrain : options.source,
     parts,
-    spawnAt: { x: 0, y: 64, z: 0 },
+    spawnAt: options.spawnAt ?? { x: 0, y: 64, z: 0 },
     initialState: {
       revision: 0,
       blocks: [],
@@ -613,6 +614,23 @@ describe('coordinator-backed multiplayer block writes', () => {
     Result.getOrThrow(fixture.core.readPistonCell(hit))
     expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
     expect(Effect.runSync(fixture.store.getBlock(at(hit)))).toStrictEqual({ _tag: 'Block', block: AIR_BLOCK_ID })
+  })
+
+  it('damages a nearby player from the skull entry face', () => {
+    const origin = position(PositionAxis(0.75), PositionAxis(64.5), PositionAxis(0.5))
+    const target = position(PositionAxis(4), PositionAxis(64.5), PositionAxis(0.5))
+    const descriptor = witherSkullProjectile(origin, target, 'normal')
+    const fixture = makeFixture({
+      spawnAt: { x: 0.35, y: 63.6, z: 0.5 },
+      source: terrainFrom(({ x, y, z }) => x === 1 && y === 64 && z === 0 ? 'stone' : null),
+      state: { wither: {
+        nextWitherId: 0, nextSkullId: 1, withers: [],
+        skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }],
+      } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(P))
+    expect(Result.isSuccess(fixture.core.tick(50))).toBe(true)
+    expect(fixture.lastState().vitals.find(({ player }) => player === ALICE)?.state.health).toBe(12)
   })
 
   it('uses the incoming cell for a normal skull explosion beside stone', () => {
