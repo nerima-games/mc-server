@@ -5499,6 +5499,28 @@ describe('multiplayer server authoritative state', () => {
     })
   })
 
+  it.each(['chest', 'shulker_box', 'dispenser', 'dropper', 'hopper', 'furnace', 'brewing_stand'] as const)('does not push stateful %s', async (block) => {
+    const at = { x: 1, y: 64, z: -1 }
+    const fixture = makeFixture({ ...initialState(), blocks: [
+      { at: { x: 0, y: 64, z: 0 }, block: 'redstone_torch' },
+      { at: { x: 1, y: 64, z: 0 }, block: 'piston' }, { at, block },
+    ], containers: [], furnaces: [] })
+    const runtime = await makeMultiplayerRedstoneRuntime([{ dimension: 'overworld', core: fixture.server }])
+    await Effect.runPromise(runtime.tick(100))
+    expect(fixture.server.readPistonCell(at)).toEqual(Result.succeed({ kind: 'block', block }))
+  })
+
+  it.each(['chest', 'shulker_box', 'dispenser', 'dropper', 'hopper', 'furnace', 'brewing_stand'] as const)('does not pull stateful %s', async (block) => {
+    const at = { x: 1, y: 64, z: -2 }
+    const fixture = makeFixture({ ...initialState(), blocks: [
+      { at: { x: 1, y: 64, z: 0 }, block: 'piston' },
+      { at: { x: 1, y: 64, z: -1 }, block: 'piston_head' }, { at, block },
+    ], containers: [], furnaces: [] })
+    const runtime = await makeMultiplayerRedstoneRuntime([{ dimension: 'overworld', core: fixture.server }])
+    await Effect.runPromise(runtime.tick(100))
+    expect(fixture.server.readPistonCell(at)).toEqual(Result.succeed({ kind: 'block', block }))
+  })
+
   it('persists and broadcasts a powered sticky piston move through server authority', async () => {
     const fixture = makeFixture({
       ...initialState(),

@@ -627,7 +627,7 @@ type MovingMob = Readonly<{
   target: Readonly<{ player: PlayerId; at: Position }> | undefined
   attackDamages: ReadonlyArray<number>
 }>
-const containerKindForBlock = (block: string): ContainerKind | undefined => {
+export const containerKindForBlock = (block: string): ContainerKind | undefined => {
   switch (block) {
     case 'chest':
     case 'shulker_box':
