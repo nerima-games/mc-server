@@ -3285,6 +3285,13 @@ describe('multiplayer server authoritative state', () => {
 
     expect(fixture.receiveEnchanting(command).accepted).toBe(true)
     expect(fixture.persisted).toHaveLength(1)
+    expect(fixture.receive({ _tag: 'PlayerLeave', player: playerId('alice') }).accepted).toBe(true)
+    expect(Result.isSuccess(fixture.server.disconnect('socket-a'))).toBe(true)
+    expect(fixture.server.connect('socket-a', (wire) => fixture.sent.push(wire))).toBe(true)
+    expect(fixture.receive({ _tag: 'PlayerJoin', player: playerId('alice'), name: playerName('Alice'), at: { x: 0, y: 64, z: 0 } }).accepted).toBe(true)
+    const afterReconnect = fixture.server.snapshot()
+    expect(fixture.receiveEnchanting(command).accepted).toBe(true)
+    expect(fixture.server.snapshot()).toEqual(afterReconnect)
   })
 
   it('preserves named enchanted items through inventory moves and world drops', () => {
