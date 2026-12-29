@@ -1573,7 +1573,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const { batch, prepared, previewChanges } = preparedBatch.success
     const preview = encodeFrame({ _tag: 'ReplicatedWorldDelta', world: worldId, revision: expected.world + 1, changes: [], blockChanges: previewChanges }, replicatedOwners)
     if (Result.isFailure(preview)) return Result.fail({ _tag: 'WorldWriteEncodingFailure', failure: preview.failure })
-    const brewingPreflight = Result.all(brewingClears.map((at) => encodeFrame({ _tag: 'BrewingStandDelta', world: worldId, revision: Number.MAX_SAFE_INTEGER, at, state: emptyStandWire.success }, replicatedOwners)))
+    const brewingPreflight = Result.all(brewingClears.map((at) => encodeFrame({ _tag: 'BrewingStandDelta', world: worldId, revision: Number.MAX_SAFE_INTEGER, at, state: emptyStandForWire }, replicatedOwners)))
     if (Result.isFailure(brewingPreflight)) return Result.fail({ _tag: 'BrewingEncodingFailure', failure: brewingPreflight.failure })
     const committed = options.parts.commitWorldWrite(worldWrite.success, dimension, batch, containerChangesFor(acceptedEdits))
     if (Result.isFailure(committed)) return Result.fail({ _tag: 'WorldWriteFailure', failure: committed.failure })
@@ -1648,6 +1648,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   if (Result.isFailure(emptyStand)) return Result.fail({ _tag: 'BrewingStateFailure', failure: emptyStand.failure })
   const emptyStandWire = brewingStateToWire(emptyStand.success)
   if (Result.isFailure(emptyStandWire)) return Result.fail({ _tag: 'BrewingStateFailure', failure: emptyStandWire.failure })
+  const emptyStandForWire = emptyStandWire.success
   const brewingStands = new Map<string, Readonly<{ at: BlockPos; state: BrewingState }>>()
   for (const { at, state } of options.initialState?.brewingStands ?? []) {
     const wire = brewingStateToWire(state)
