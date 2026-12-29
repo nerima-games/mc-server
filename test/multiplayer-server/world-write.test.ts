@@ -615,6 +615,29 @@ describe('coordinator-backed multiplayer block writes', () => {
     expect(Effect.runSync(fixture.store.getBlock(at(hit)))).toStrictEqual({ _tag: 'Block', block: AIR_BLOCK_ID })
   })
 
+  it('uses the incoming cell for a normal skull explosion beside stone', () => {
+    const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
+    const target = position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5))
+    const descriptor = witherSkullProjectile(origin, target, 'normal')
+    const hit = { x: 2, y: 64, z: 1 }
+    const dirt = { x: 1, y: 64, z: 2 }
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => {
+        if (x === hit.x && y === hit.y && z === hit.z) return 'stone'
+        if (x === dirt.x && y === dirt.y && z === dirt.z) return 'dirt'
+        return null
+      }),
+      state: { wither: {
+        nextWitherId: 0, nextSkullId: 1, withers: [],
+        skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }],
+      } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(hit))
+    expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
+    expect(Effect.runSync(fixture.store.getBlock(at(dirt)))).toStrictEqual({ _tag: 'Block', block: AIR_BLOCK_ID })
+    expect(Effect.runSync(fixture.store.getBlock(at(hit)))).toStrictEqual({ _tag: 'Block', block: STONE })
+  })
+
   it('does not load or edit the adjacent unloaded chunk while planning a boundary explosion', () => {
     const { fixture, loaded, center, untouched, terrain } = makeBoundaryExplosion()
     const controlLoads: Array<string> = []
