@@ -1,6 +1,7 @@
 import { Brand, Result } from 'effect'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
+import { PositionAxis, position } from '@nerima-games/mc-kernel'
 
 import {
   advanceWitherRuntime,
@@ -157,6 +158,27 @@ describe('wither runtime', () => {
     expect(hitWorld.explosions).toHaveLength(1)
     const expired = valueOf(advanceWitherRuntime(withoutShooter, 'overworld', { x: 100, y: 64, z: 0 }, 10, () => false))
     expect(expired.state.skulls).toHaveLength(0)
+  })
+
+  it('uses the previous cell for block destruction when a skull enters a hit block', () => {
+    let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 2, () => false)).state
+    const original = runtime.skulls[0]!
+    const skull = {
+      ...original,
+      position: position(PositionAxis(0.9), PositionAxis(64.5), PositionAxis(0.5)),
+      descriptor: { ...original.descriptor, direction: position(PositionAxis(1), PositionAxis(0), PositionAxis(0)) },
+    }
+    const state = { ...runtime, withers: [], skulls: [skull] }
+    const hit = valueOf(advanceWitherRuntime(state, 'overworld', { x: 100, y: 64, z: 0 }, 0.2 / skull.descriptor.speed, () => true))
+    expect(hit.explosions[0]?.position.x).toBeCloseTo(1.1)
+    expect(hit.explosions[0]).toMatchObject({ blockCenter: { x: 0.5, y: 64.5, z: 0.5 } })
+
+    const sameCell = valueOf(advanceWitherRuntime(state, 'overworld', { x: 100, y: 64, z: 0 }, 0, () => true))
+    expect(sameCell.explosions[0]).not.toHaveProperty('blockCenter')
+    const playerHit = valueOf(advanceWitherRuntime(state, 'overworld', { x: 1.1, y: 63.6, z: 0.5 }, 0.2 / skull.descriptor.speed, () => false))
+    expect(playerHit.explosions[0]).not.toHaveProperty('blockCenter')
   })
 
   it('returns typed failures or valid results for arbitrary brand inputs', () => {
