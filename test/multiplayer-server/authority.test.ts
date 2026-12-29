@@ -3117,6 +3117,20 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.server.snapshot()).toEqual(before)
   })
 
+  it.each([
+    [{ player: 'bob' }, 'identity-spoof', 'unauthorized-player'],
+    [{ world: 'other' }, 'wrong-world', 'wrong-world'],
+    [{ expectedRevision: 0 }, 'invalid-command', 'stale-revision'],
+  ] as const)('rejects an enchanting command with %o without changing state', (change, reason, wireReason) => {
+    const fixture = makeFixture()
+    const before = fixture.server.snapshot()
+    const command: EnchantingCommand = { _tag: 'EnchantingCommand', commandId: 'bad-header', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: { x: 0, y: 64, z: 1 }, bookshelfCount: 0, ...change }
+    expect(fixture.receiveEnchanting(command)).toEqual({ accepted: false, reason })
+    expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual({ _tag: 'EnchantingCommandResult', commandId: 'bad-header', accepted: false, revision: 4, reason: wireReason })
+    expect(fixture.server.snapshot()).toEqual(before)
+    expect(fixture.persisted).toEqual([])
+  })
+
   it.each([{ x: 5, accepted: true }, { x: 6, accepted: false }])('checks enchanting reach at x=$x', ({ x, accepted }) => {
     const state = initialState()
     const table = { x, y: 65, z: 0 }
@@ -3146,6 +3160,40 @@ describe('multiplayer server authoritative state', () => {
       vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
     }, { x: 15, y: 64, z: 0 })
     expect(fixture.receiveEnchanting({ _tag: 'EnchantingCommand', commandId: 'chunk-border', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: table, bookshelfCount: 1 }).accepted).toBe(true)
+  })
+
+  it('reports a bookshelf chunk read failure on retry without consuming state', () => {
+    const state = initialState()
+    const table = { x: 15, y: 64, z: 1 }
+    const fixture = makeFixture({
+      ...state,
+      blocks: [{ at: table, block: 'enchanting_table' }, { at: { x: 17, y: 64, z: 1 }, block: 'legacy_unknown' }],
+    }, { x: 15, y: 64, z: 0 })
+    const before = fixture.server.snapshot()
+    const command: EnchantingCommand = { _tag: 'EnchantingCommand', commandId: 'unreadable-shelf', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: table, bookshelfCount: 0 }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(fixture.receiveEnchanting(command)).toEqual(expect.objectContaining({ accepted: false, reason: 'invalid-command', failure: expect.anything() }))
+      expect(fixture.server.snapshot()).toEqual(before)
+      expect(fixture.persisted).toEqual([])
+    }
+  })
+
+  it.each(['bookshelf', 'enchanting_table'] as const)('rejects after the displayed %s is broken', (broken) => {
+    const state = initialState()
+    const table = { x: 0, y: 64, z: 1 }
+    const shelf = { x: 2, y: 64, z: 1 }
+    const fixture = makeFixture({
+      ...state, blocks: [{ at: table, block: 'enchanting_table' }, { at: shelf, block: 'bookshelf' }],
+      inventories: [{ player: playerId('alice'), state: { slots: [
+        { item: 'iron_boots', count: 1, durability: { current: 195, max: 195 } },
+        { item: 'lapis_lazuli', count: 3 }, null,
+      ], selectedSlot: 0 } }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
+    })
+    expect(fixture.receive({ _tag: 'BlockBreak', player: playerId('alice'), world: worldId('world-1'), at: broken === 'bookshelf' ? shelf : table }).accepted).toBe(true)
+    const before = fixture.server.snapshot()
+    expect(fixture.receiveEnchanting({ _tag: 'EnchantingCommand', commandId: 'after-break', player: 'alice', world: 'world-1', expectedRevision: before.revision, slot: 0, offer: 0, at: table, bookshelfCount: 1 }).accepted).toBe(false)
+    expect(fixture.server.snapshot()).toEqual(before)
   })
 
   it('authorizes enchanting with server-owned costs, metadata, and seed exactly once', () => {
