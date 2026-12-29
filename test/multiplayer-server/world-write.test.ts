@@ -584,6 +584,20 @@ describe('coordinator-backed multiplayer block writes', () => {
     expect(fixture.core.snapshot().blocks).toContainEqual({ world: WORLD, at: { x: 17, y: 64, z: 0 }, block: 'stone' })
   })
 
+  it('preserves obsidian next to a creeper explosion', () => {
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => x === P.x && y === P.y && z === P.z ? 'obsidian' : null),
+      state: { entities: [{
+        _tag: 'living', entityId: EntityId.make('creeper-resistance'),
+        entityType: 'creeper', at: { x: 1, y: 64, z: 1 }, health: 20, maxHealth: 20,
+      }] },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(P))
+    expect(Result.isSuccess(fixture.core.tick(1000))).toBe(true)
+    expect(Result.isSuccess(fixture.core.tick(600))).toBe(true)
+    expect(Effect.runSync(fixture.store.getBlock(at(P)))).toStrictEqual({ _tag: 'Block', block: Option.getOrThrow(blockIdOf('obsidian')) })
+  })
+
   it('does not load or edit the adjacent unloaded chunk while planning a boundary explosion', () => {
     const { fixture, loaded, center, untouched, terrain } = makeBoundaryExplosion()
     const controlLoads: Array<string> = []
