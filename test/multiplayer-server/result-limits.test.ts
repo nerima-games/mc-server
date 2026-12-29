@@ -28,7 +28,7 @@ const command = (kind: Kind, player: PlayerId, id: string, alternate: boolean): 
     case 'crafting': return encodeCraftingCommand({ _tag: 'CraftingCommand', ...header, grid: { width: 2, height: 2, cells: [null, null, null, null] } })
     case 'brewing': return encode({ _tag: 'DrinkPotionCommand', ...header, commandId: CommandId.make(id), slot: 0 })
     case 'anvil': return encodeAnvilCommand({ _tag: 'AnvilCommand', ...header, slot: 0, name: 'name' })
-    case 'enchanting': return encodeEnchantingCommand({ _tag: 'EnchantingCommand', ...header, slot: 0, offer: 0 })
+    case 'enchanting': return encodeEnchantingCommand({ _tag: 'EnchantingCommand', ...header, slot: 0, offer: 0, at: { x: 0, y: 64, z: 1 }, bookshelfCount: 0 })
     case 'wither': return JSON.stringify({ _tag: 'WitherCommand', command: { _tag: 'DamageWither', actor: player, requestId: id, expectedRevision: alternate ? 0 : expectedRevision, id: 'missing', amount: 1, kind: 'melee' } }) as WireText
     case 'dragon': return encodeEnderDragonCommand({ _tag: 'DamageEnderDragon', actor: player, requestId: id, expectedRevision: alternate ? 0 : expectedRevision })
   }

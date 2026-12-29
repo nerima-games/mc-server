@@ -13,6 +13,8 @@ const command = {
   expectedRevision: 4,
   slot: 5,
   offer: 1,
+  at: { x: 0, y: 64, z: 1 },
+  bookshelfCount: 8,
 } as const
 
 describe('enchanting wire codec', () => {
@@ -24,8 +26,24 @@ describe('enchanting wire codec', () => {
     ['invalid slot', { ...command, slot: 36 }],
     ['invalid offer', { ...command, offer: 3 }],
     ['extra command field', { ...command, extra: true }],
+    ['missing position', { ...command, at: undefined }],
+    ['extra position field', { ...command, at: { ...command.at, extra: 1 } }],
+    ['invalid x type', { ...command, at: { ...command.at, x: '0' } }],
+    ['invalid x', { ...command, at: { ...command.at, x: 0.5 } }],
+    ['invalid y', { ...command, at: { ...command.at, y: '64' } }],
+    ['fractional y', { ...command, at: { ...command.at, y: 64.5 } }],
+    ['invalid z type', { ...command, at: { ...command.at, z: '1' } }],
+    ['invalid z', { ...command, at: { ...command.at, z: 0.5 } }],
+    ['invalid count type', { ...command, bookshelfCount: '8' }],
+    ['fractional count', { ...command, bookshelfCount: 0.5 }],
+    ['negative count', { ...command, bookshelfCount: -1 }],
+    ['excessive count', { ...command, bookshelfCount: 16 }],
   ])('rejects %s', (_case, message) => {
     expect(decodeEnchantingWireMessage(wire(message))).toBeUndefined()
+  })
+
+  it.each([0, 15])('accepts bookshelf count boundary %i', (bookshelfCount) => {
+    expect(decodeEnchantingWireMessage(wire({ ...command, bookshelfCount }))).toEqual({ ...command, bookshelfCount })
   })
 
   it('decodes rejected results for every protocol reason and rejects unknown reasons', () => {
@@ -44,6 +62,7 @@ describe('enchanting wire codec', () => {
       'conflicting-enchantment',
       'insufficient-level',
       'insufficient-lapis',
+      'bookshelf-count-mismatch',
     ] as const
 
     for (const reason of reasons) {
