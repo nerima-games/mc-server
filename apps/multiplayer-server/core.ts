@@ -277,7 +277,7 @@ type HopperHostFailure = ReturnType<typeof applyRedstoneHostEvents<never>> exten
 
 type BlockWriteError = WorldWriteConflict | WorldWriteInvalidBatch | WorldWriteChunkUnavailable
 type BlockCommitDelta = ReplicatedWorldDelta<ReplicatedOwnerChange>
-type BlockCommit = Readonly<{ frame: WireText; drops: ReadonlyArray<AuthoritativeEntityState> }>
+type BlockCommit = Readonly<{ frame: WireText; drops: ReadonlyArray<AuthoritativeEntityState>; brewingClears: ReadonlyArray<BlockPos> }>
 type PreparedBlockBatch = Readonly<{
   batch: WorldWriteBatch
   prepared: ReadonlyMap<string, Readonly<{ beforeState: EncodedBlockState; afterState: EncodedBlockState }>>
@@ -1517,6 +1517,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const drops: AuthoritativeEntityState[] = []
     const removedFurnaces: string[] = []
     const removedBrewingStands: string[] = []
+    const brewingClears: BlockPos[] = []
     for (const edit of edits) {
       const cell = world.readCell(edit.at)
       if (Result.isFailure(cell)) return Result.fail(cell.failure)
@@ -1550,6 +1551,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           removedFurnaces.push(id)
         }
       } else if (previous === 'brewing_stand') {
+        brewingClears.push(edit.at)
         const key = positionKey(edit.at)
         const stand = brewingStands.get(key)
         if (stand !== undefined) {
@@ -1571,6 +1573,8 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const { batch, prepared, previewChanges } = preparedBatch.success
     const preview = encodeFrame({ _tag: 'ReplicatedWorldDelta', world: worldId, revision: expected.world + 1, changes: [], blockChanges: previewChanges }, replicatedOwners)
     if (Result.isFailure(preview)) return Result.fail({ _tag: 'WorldWriteEncodingFailure', failure: preview.failure })
+    const brewingPreflight = Result.all(brewingClears.map((at) => encodeFrame({ _tag: 'BrewingStandDelta', world: worldId, revision: Number.MAX_SAFE_INTEGER, at, state: emptyStandForWire }, replicatedOwners)))
+    if (Result.isFailure(brewingPreflight)) return Result.fail({ _tag: 'BrewingEncodingFailure', failure: brewingPreflight.failure })
     const committed = options.parts.commitWorldWrite(worldWrite.success, dimension, batch, containerChangesFor(acceptedEdits))
     if (Result.isFailure(committed)) return Result.fail({ _tag: 'WorldWriteFailure', failure: committed.failure })
     Result.getOrThrow(writePositions(drops.map((entity) => ({ _tag: 'entity', entity }))))
@@ -1589,7 +1593,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     const message = { _tag: 'ReplicatedWorldDelta', world: committed.success.delta.world, revision: committed.success.delta.revision, changes: [], blockChanges: changes }
     // Successful commits increment the expected world revision once and publish the checked cell changes.
     // The preflight above admitted the same wire fields and bounds; a failure here is a coordinator invariant defect.
-    return Result.succeed({ frame: Result.getOrThrow(encodeFrame(message, replicatedOwners)), drops })
+    return Result.succeed({ frame: Result.getOrThrow(encodeFrame(message, replicatedOwners)), drops, brewingClears })
   }
   const poweredRails = new Map<string, Readonly<{ at: BlockPos; powered: boolean }>>(
     (options.initialState?.poweredRails ?? []).map(({ at, powered }) => [positionKey(at), {
@@ -1644,6 +1648,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   if (Result.isFailure(emptyStand)) return Result.fail({ _tag: 'BrewingStateFailure', failure: emptyStand.failure })
   const emptyStandWire = brewingStateToWire(emptyStand.success)
   if (Result.isFailure(emptyStandWire)) return Result.fail({ _tag: 'BrewingStateFailure', failure: emptyStandWire.failure })
+  const emptyStandForWire = emptyStandWire.success
   const brewingStands = new Map<string, Readonly<{ at: BlockPos; state: BrewingState }>>()
   for (const { at, state } of options.initialState?.brewingStands ?? []) {
     const wire = brewingStateToWire(state)
@@ -1831,6 +1836,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const broadcastBlockCommit = (commit: BlockCommit, atRevision: number): void => {
     broadcastFrame(commit.frame)
     for (const entity of commit.drops) broadcast({ _tag: 'EntitySpawnDelta', world: worldId, revision: atRevision, entity })
+    for (const at of commit.brewingClears) broadcastFrame(Result.getOrThrow(encodeFrame({ _tag: 'BrewingStandDelta', world: worldId, revision: atRevision, at, state: emptyStandWire.success }, replicatedOwners)))
   }
 
   const sendSleep = (client: ConnectedClient, message: SleepWireMessage): void => {

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { AIR_BLOCK_ID, BlockAxis, blockIdOf, blockPosition, ChunkAxis, chunkCoord, encodeBlockState, EncodedBlockStateSchema, itemStackFromUnknown, PositionAxis, position, WorldWriteInvalidBatch, WorldWriteChunkUnavailableSchema } from '@nerima-games/mc-kernel'
-import { durabilityForItem, makeReplicatedOwnerId, WitherChargeRemainingSecs, WitherHealthPoints, witherSkullProjectile } from '@nerima-games/mc-sim'
+import { brewingState, durabilityForItem, itemStack, makeReplicatedOwnerId, WitherChargeRemainingSecs, WitherHealthPoints, witherSkullProjectile } from '@nerima-games/mc-sim'
 import { CHUNK_SIZE_XZ, CHUNK_VOLUME, type ChunkBiomeType, type ChunkSource, type ChunkStoreApi } from '@nerima-games/mc-worldgen'
 import { AuthoritativeClientState, decodeFrame, encodeFrame, EntityId, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
 import { Effect, Option, Result, Schema } from 'effect'
@@ -721,6 +721,45 @@ describe('coordinator-backed multiplayer block writes', () => {
     expect((fixture.lastState().entities ?? []).filter((entity) => entity._tag === 'item-drop')).toHaveLength(3)
     expect(fixture.receive({ _tag: 'BlockPlace', player: ALICE, world: WORLD, at: hit, block: 'furnace', state: DEFAULT_STATE }).accepted).toBe(true)
     expect(fixture.lastState().furnaces).toEqual([expect.objectContaining({ input: null, fuel: null, output: null })])
+  })
+
+  it('announces an empty brewing stand to clients when an explosion destroys it', () => {
+    const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
+    const descriptor = witherSkullProjectile(origin, position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5)), 'blue')
+    const hit = { x: 2, y: 64, z: 1 }
+    const stand = Result.getOrThrow(brewingState({ ingredient: Result.getOrThrow(itemStack('nether_wart', 2)) }))
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => x === hit.x && y === hit.y && z === hit.z ? 'brewing_stand' : null),
+      state: { brewingStands: [{ at: hit, state: stand }], wither: { nextWitherId: 0, nextSkullId: 1, withers: [], skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }] } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(hit))
+    expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
+    expect(fixture.lastState().brewingStands).toEqual([])
+    for (const output of [fixture.alice, fixture.bob]) expect(networkMessages(output)).toContainEqual(expect.objectContaining({
+      _tag: 'BrewingStandDelta', world: WORLD, at: hit,
+      state: { bottles: [null, null, null], ingredient: null, fuel: null, fuelCharges: 0, brewProgressSecs: 0 },
+    }))
+  })
+
+  it.each(['furnace', 'brewing_stand'] as const)('keeps %s contents when an explosion commit fails', (block) => {
+    const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
+    const descriptor = witherSkullProjectile(origin, position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5)), 'blue')
+    const hit = { x: 2, y: 64, z: 1 }
+    const furnace = { furnaceId: '["commit-world",2,64,1]', input: { item: 'cobblestone' as const, count: 2 }, fuel: null, output: null, burnTicksRemaining: 0, burnTicksTotal: 0, station: 'furnace' as const, cookTicks: 0 }
+    const stand = Result.getOrThrow(brewingState({ ingredient: Result.getOrThrow(itemStack('nether_wart', 2)) }))
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => x === hit.x && y === hit.y && z === hit.z ? block : null),
+      state: { furnaces: block === 'furnace' ? [furnace] : [], brewingStands: block === 'brewing_stand' ? [{ at: hit, state: stand }] : [],
+        wither: { nextWitherId: 0, nextSkullId: 1, withers: [], skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }] } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(hit))
+    const failure = Result.getOrThrow(Schema.decodeUnknownResult(WorldWriteChunkUnavailableSchema)({ _tag: 'WorldWriteChunkUnavailable', dimension: 'overworld', chunk: '0,0' }))
+    vi.spyOn(fixture.parts, 'commitWorldWrite').mockReturnValueOnce(Result.fail(failure))
+    expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
+    expect(Effect.runSync(fixture.store.getBlock(at(hit)))).toStrictEqual({ _tag: 'Block', block: Option.getOrThrow(blockIdOf(block)) })
+    expect(fixture.lastState().furnaces).toEqual(block === 'furnace' ? [furnace] : [])
+    expect(fixture.lastState().brewingStands).toEqual(block === 'brewing_stand' ? [{ at: hit, state: stand }] : [])
+    expect((fixture.lastState().entities ?? []).filter((entity) => entity._tag === 'item-drop')).toEqual([])
   })
 
   it('uses the incoming cell for a normal skull explosion beside stone', () => {

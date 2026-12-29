@@ -1413,6 +1413,25 @@ describe('authoritative multiplayer server core', () => {
       .toEqual([expect.objectContaining({ entity: expect.objectContaining({ stack: { item: 'cobblestone', count: 3 } }) })])
   })
 
+  it('announces an empty brewing stand when the Ender Dragon exit portal replaces it', () => {
+    const at = { x: 0, y: 64, z: 0 }
+    const state = Result.getOrThrow(brewingState({ ingredient: Result.getOrThrow(itemStack('nether_wart', 2)) }))
+    const fixture = makeFixture(({ x, y, z }) => x === at.x && y === at.y && z === at.z ? 'brewing_stand' : null,
+      6_000, { x: 20, y: 76, z: 0 }, 'clear', 'end', { metadata: { brewingStands: [{ at, state }] } })
+    const frames = fixture.connect('socket-a')
+    fixture.receive('socket-a', join('alice'))
+    frames.length = 0
+    for (let hit = 0; hit < 50; hit += 1) {
+      if (hit > 0) fixture.advanceTime(500)
+      expect(fixture.receiveEnderDragon('socket-a', {
+        _tag: 'EnderDragonCommand', command: { _tag: 'DamageEnderDragon', actor: 'alice', requestId: `stand-portal-${String(hit)}`, expectedRevision: hit },
+      }).accepted).toBe(true)
+    }
+    expect(fixture.persisted.at(-1)?.brewingStands).toEqual([])
+    expect(messages(frames)).toContainEqual(expect.objectContaining({ _tag: 'BrewingStandDelta', at,
+      state: { bottles: [null, null, null], ingredient: null, fuel: null, fuelCharges: 0, brewProgressSecs: 0 } }))
+  })
+
   it('authoritatively resolves Ender Dragon attacks and completion rewards', () => {
     const fixture = makeFixture(() => null, 6_000, { x: 20, y: 76, z: 0 }, 'clear', 'end')
     const frames = fixture.connect('socket-a')
