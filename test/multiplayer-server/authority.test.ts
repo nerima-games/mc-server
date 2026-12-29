@@ -2890,7 +2890,7 @@ describe('multiplayer server authoritative state', () => {
     const state = initialState()
     const prepared: MultiplayerServerState = {
       ...state,
-      blocks: [...state.blocks, { at: { x: 7, y: 64, z: 0 }, block: 'anvil' }],
+      blocks: [...state.blocks, { at: { x: 5, y: 64, z: 4 }, block: 'anvil' }],
       vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
     }
     const fixture = makeFixture(prepared)
@@ -2937,6 +2937,16 @@ describe('multiplayer server authoritative state', () => {
       vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
     })
     expect(fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'boundary', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }).accepted).toBe(true)
+  })
+
+  it('accepts an anvil exactly five blocks from an integer eye coordinate on the positive side', () => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [...state.blocks, { at: { x: 5, y: 65, z: 0 }, block: 'anvil' }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
+    })
+    expect(fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'positive-boundary', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }).accepted).toBe(true)
   })
 
   it('authorizes anvil repair and naming exactly once', () => {
