@@ -65,7 +65,7 @@ const makePistonCapabilities = (): Readonly<{
           failure ??= { _tag: 'BlockCapabilityResolutionFailure', failure: capability.failure }
           return Result.succeed(true)
         }
-        return Result.succeed(capability.success || containerKindForBlock(block) !== undefined || block === 'furnace' || block === 'brewing_stand')
+        return Result.succeed(capability.success || containerKindForBlock(block) !== undefined || block === 'furnace' || block === 'brewing_stand' || block === 'lever' || block === 'powered_rail')
       },
     },
     failure: () => failure,
