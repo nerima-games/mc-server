@@ -2865,7 +2865,7 @@ describe('multiplayer server authoritative state', () => {
 
   it.each(['anvil', 'enchanting'] as const)('rejects %s without a nearby facility without changing state', (kind) => {
     const state = initialState()
-    const fixture = makeFixture({
+    const prepared: MultiplayerServerState = {
       ...state,
       inventories: [{ player: playerId('alice'), state: { slots: [
         { item: 'iron_boots', count: 1, durability: { current: 195, max: 195 } },
@@ -2873,7 +2873,9 @@ describe('multiplayer server authoritative state', () => {
       ], selectedSlot: 0 } }],
       vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
       enchantments: [{ player: playerId('alice'), seed: 75, items: [] }],
-    })
+    }
+    const fixture = makeFixture(prepared)
+    const untouched = makeFixture(prepared)
     const before = fixture.server.snapshot()
     const result = kind === 'anvil'
       ? fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'missing', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Hunter' })
@@ -2881,20 +2883,40 @@ describe('multiplayer server authoritative state', () => {
     expect(result).toEqual({ accepted: false, reason: 'invalid-command' })
     expect(fixture.server.snapshot()).toEqual(before)
     expect(fixture.persisted).toEqual([])
+    expect(wholeStateAfterObserverJoins(fixture)).toEqual(wholeStateAfterObserverJoins(untouched))
   })
 
   it('rejects an anvil beyond reach without changing state', () => {
     const state = initialState()
-    const fixture = makeFixture({
+    const prepared: MultiplayerServerState = {
       ...state,
       blocks: [...state.blocks, { at: { x: 7, y: 64, z: 0 }, block: 'anvil' }],
       vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
-    })
+    }
+    const fixture = makeFixture(prepared)
+    const untouched = makeFixture(prepared)
     const before = fixture.server.snapshot()
     expect(fixture.receiveAnvil({ _tag: 'AnvilCommand', commandId: 'far', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }))
       .toEqual({ accepted: false, reason: 'invalid-command' })
     expect(fixture.server.snapshot()).toEqual(before)
     expect(fixture.persisted).toEqual([])
+    expect(wholeStateAfterObserverJoins(fixture)).toEqual(wholeStateAfterObserverJoins(untouched))
+  })
+
+  it('reports a facility read failure on every retry without changing state', () => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [...state.blocks, { at: { x: -6, y: 65, z: 0 }, block: 'legacy_unknown' }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 100 } }],
+    })
+    const before = fixture.server.snapshot()
+    const command: AnvilCommand = { _tag: 'AnvilCommand', commandId: 'unreadable', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, name: 'Named' }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(fixture.receiveAnvil(command)).toEqual(expect.objectContaining({ accepted: false, reason: 'invalid-command', failure: expect.anything() }))
+      expect(fixture.server.snapshot()).toEqual(before)
+      expect(fixture.persisted).toEqual([])
+    }
   })
 
   it('accepts an anvil reachable from the eyes above the player', () => {
@@ -2969,16 +2991,20 @@ describe('multiplayer server authoritative state', () => {
       anvilNames: [{ player: 'alice', names: [{ slot: 0, name: 'Hunter' }] }],
     })
 
+    expect(fixture.receiveAnvil(command).accepted).toBe(true)
+    expect(fixture.persisted).toHaveLength(1)
     expect(fixture.receive({
       _tag: 'BlockBreak', player: playerId('alice'), world: worldId('world-1'), at: { x: 0, y: 64, z: 1 },
     }).accepted).toBe(true)
     const afterBreak = fixture.server.snapshot()
+    const persistedAfterBreak = fixture.persisted.length
     fixture.sent.length = 0
     expect(fixture.receiveAnvil(command).accepted).toBe(true)
     expect(fixture.sent.map(decodeAnvilWireMessage)).toContainEqual({
       _tag: 'AnvilCommandResult', commandId: 'anvil-1', accepted: true, revision: 5,
     })
     expect(fixture.server.snapshot()).toEqual(afterBreak)
+    expect(fixture.persisted).toHaveLength(persistedAfterBreak)
     expect(fixture.receiveAnvil({ ...command, commandId: 'anvil-spoof', player: 'bob', expectedRevision: 5 }))
       .toEqual({ accepted: false, reason: 'identity-spoof' })
   })
