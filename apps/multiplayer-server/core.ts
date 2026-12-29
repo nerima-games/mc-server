@@ -2063,6 +2063,26 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     return Number.isFinite(distance) && distance <= BLOCK_INTERACTION_RANGE
   }
 
+  const hasReachableFacility = (player: MutablePlayer, facility: 'anvil' | 'enchanting_table'): Result.Result<boolean, MultiplayerServerCoreFailure> => {
+    const eye = { x: player.at.x, y: player.at.y + EYE_LEVEL_OFFSET, z: player.at.z }
+    const minX = Math.ceil(eye.x - BLOCK_INTERACTION_RANGE) - 1
+    const minY = Math.ceil(eye.y - BLOCK_INTERACTION_RANGE) - 1
+    const minZ = Math.ceil(eye.z - BLOCK_INTERACTION_RANGE) - 1
+    const gap = (point: number, cell: number): number => Math.max(cell - point, 0, point - (cell + 1))
+    for (let dx = 0; dx < 12; dx += 1) {
+      for (let dy = 0; dy < 12; dy += 1) {
+        for (let dz = 0; dz < 12; dz += 1) {
+          const at = { x: minX + dx, y: minY + dy, z: minZ + dz }
+          if (!isInBounds(at) || Math.hypot(gap(eye.x, at.x), gap(eye.y, at.y), gap(eye.z, at.z)) > BLOCK_INTERACTION_RANGE) continue
+          const block = blockAt(at)
+          if (Result.isFailure(block)) return Result.fail(block.failure)
+          if (block.success === facility) return Result.succeed(true)
+        }
+      }
+    }
+    return Result.succeed(false)
+  }
+
 
 
   const environmentalContactsAt = (at: PlayerSnapshot['at']): Result.Result<ReadonlyArray<EnvironmentalContact>, MultiplayerServerCoreFailure> => {
@@ -4664,6 +4684,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (remainingExperience === undefined) return rejectAnvil('insufficient-experience')
       const outputEnchantment = enchantedItemFromAnvilOutput(plan.output)
       if (plan.output.enchantments.length > 0 && outputEnchantment === undefined) return rejectAnvil('invalid-command')
+      const facility = hasReachableFacility(presence, 'anvil')
+      if (Result.isFailure(facility)) return rejectAnvil('invalid-command', 'invalid-command', facility.failure)
+      if (!facility.success) return rejectAnvil('invalid-command')
       const advanced = advanceRevision()
       if (Result.isFailure(advanced)) return rejectAnvil('invalid-command', 'invalid-command', advanced.failure)
       if (plan.materialCost > 0 && usableIron !== undefined) {
@@ -4780,6 +4803,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       const updatedTotalExperience = totalExperienceAtLevel(experienceLevelResult.success)
       const reserved = revisionAfter(1)
       if (Result.isFailure(reserved)) return rejectEnchanting('invalid-command', 'invalid-command', reserved.failure)
+      const facility = hasReachableFacility(presence, 'enchanting_table')
+      if (Result.isFailure(facility)) return rejectEnchanting('invalid-command', 'invalid-command', facility.failure)
+      if (!facility.success) return rejectEnchanting('invalid-command')
       let remainingLapis = lapis - outcome.state.lapis
       for (let slot = 0; slot < inventory.slots.length && remainingLapis > 0; slot += 1) {
         const candidate = inventory.slots[slot]
