@@ -1,5 +1,11 @@
 # @nerima-games/mc-server
 
+## 0.6.0
+
+### Minor Changes
+
+- Apply blast resistance to server explosions and expose the block impact center for wither skulls.
+
 ## 0.5.1
 
 ### Patch Changes
