@@ -723,6 +723,24 @@ describe('coordinator-backed multiplayer block writes', () => {
     expect(fixture.lastState().furnaces).toEqual([expect.objectContaining({ input: null, fuel: null, output: null })])
   })
 
+  it('announces an empty brewing stand to clients when an explosion destroys it', () => {
+    const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
+    const descriptor = witherSkullProjectile(origin, position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5)), 'blue')
+    const hit = { x: 2, y: 64, z: 1 }
+    const stand = Result.getOrThrow(brewingState({ ingredient: Result.getOrThrow(itemStack('nether_wart', 2)) }))
+    const fixture = makeFixture({
+      source: terrainFrom(({ x, y, z }) => x === hit.x && y === hit.y && z === hit.z ? 'brewing_stand' : null),
+      state: { brewingStands: [{ at: hit, state: stand }], wither: { nextWitherId: 0, nextSkullId: 1, withers: [], skulls: [{ id: 'skull-1', ownerId: 'wither-1', dimension: WORLD, descriptor, position: origin, ageSecs: 0 }] } },
+    })
+    Result.getOrThrow(fixture.core.readPistonCell(hit))
+    expect(Result.isSuccess(fixture.core.tick(200 / descriptor.speed))).toBe(true)
+    expect(fixture.lastState().brewingStands).toEqual([])
+    for (const output of [fixture.alice, fixture.bob]) expect(networkMessages(output)).toContainEqual(expect.objectContaining({
+      _tag: 'BrewingStandDelta', world: WORLD, at: hit,
+      state: { bottles: [null, null, null], ingredient: null, fuel: null, fuelCharges: 0, brewProgressSecs: 0 },
+    }))
+  })
+
   it.each(['furnace', 'brewing_stand'] as const)('keeps %s contents when an explosion commit fails', (block) => {
     const origin = position(PositionAxis(1.9), PositionAxis(64.5), PositionAxis(1.5))
     const descriptor = witherSkullProjectile(origin, position(PositionAxis(4), PositionAxis(64.5), PositionAxis(1.5)), 'blue')
