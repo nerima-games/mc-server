@@ -7,6 +7,8 @@ import { makeMultiplayerServerCore, type MultiplayerServerState } from '../../ap
 import { makeMultiplayerServerCoreParts } from '../../apps/multiplayer-server/entrypoints/core-parts'
 import { floorTerrain } from './terrain'
 import { replicatedOwners } from './codec'
+import { decodeAnvilWireMessage } from '../../apps/multiplayer-shared/anvil-network'
+import { decodeEnchantingWireMessage } from '../../apps/multiplayer-shared/enchanting-network'
 
 const at = { x: 1, y: 64, z: 0 }
 const alice = Schema.decodeUnknownSync(PlayerId)('alice')
@@ -155,6 +157,17 @@ describe('protocol 13 brewing commands', () => {
     const before = f.saved()
     expect(f.command({ _tag: 'drink', slot }).accepted).toBe(false)
     expect(f.saved()).toEqual(before)
+  })
+
+  it('clears slot metadata for the last named potion when drinking', () => {
+    const f = fixture(stand(), {
+      anvilNames: [{ player: alice, names: [{ slot: 4, name: 'Keepsake' }] }],
+      enchantments: [{ player: alice, seed: 1, items: [{ slot: 4, item: { item: 'potion_of_regeneration', durability: null, enchantments: [] } }] }],
+    })
+    expect(f.command({ _tag: 'drink', slot: 4 }).accepted).toBe(true)
+    expect(f.saved().inventories[0]?.state.slots[4]).toEqual({ item: 'glass_bottle', count: 1 })
+    expect(f.frames.map(decodeAnvilWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerAnvilNamesDelta', names: [] }))
+    expect(f.frames.map(decodeEnchantingWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerEnchantmentsDelta', items: [] }))
   })
 
   it('drinks inventory potion, returns a glass bottle and leaves stand bottles intact', () => {

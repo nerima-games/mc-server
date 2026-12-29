@@ -90,7 +90,7 @@ const MELEE_INTERVAL_SECS = 1
 const MELEE_RANGE = 2.25
 const MELEE_DAMAGE = 8
 
-const blockCenterBeforeEntry = (from: Position, to: Position): Position | undefined => {
+const blockEntry = (from: Position, to: Position): Result.Result<Readonly<{ position: Position; blockCenter: Position }> | undefined, Brand.BrandError> => {
   const cells = { x: Math.floor(to.x), y: Math.floor(to.y), z: Math.floor(to.z) }
   let enteringAxis: 'x' | 'y' | 'z' | undefined
   let latestEntry = -Infinity
@@ -103,9 +103,17 @@ const blockCenterBeforeEntry = (from: Position, to: Position): Position | undefi
       enteringAxis = axis
     }
   }
-  if (enteringAxis === undefined) return undefined
-  cells[enteringAxis] -= to[enteringAxis] > from[enteringAxis] ? 1 : -1
-  return position(PositionAxis(cells.x + 0.5), PositionAxis(cells.y + 0.5), PositionAxis(cells.z + 0.5))
+  if (enteringAxis === undefined) return Result.succeed(undefined)
+  const step = to[enteringAxis] > from[enteringAxis] ? 1 : -1
+  const impact = {
+    x: from.x + (to.x - from.x) * latestEntry,
+    y: from.y + (to.y - from.y) * latestEntry,
+    z: from.z + (to.z - from.z) * latestEntry,
+  }
+  impact[enteringAxis] = cells[enteringAxis] + (step < 0 ? 1 : 0) - step * 0.000001
+  cells[enteringAxis] -= step
+  const blockCenter = position(PositionAxis(cells.x + 0.5), PositionAxis(cells.y + 0.5), PositionAxis(cells.z + 0.5))
+  return Result.map(makePosition(impact), (position) => ({ position, blockCenter }))
 }
 const SKULL_MAX_AGE_SECS = 12
 
@@ -420,10 +428,11 @@ export const advanceWitherRuntime = (
     const hitPlayer = distance(position, targetHead) <= 0.8
     const hitWorld = !hitPlayer && skullHitsWorld(skull, position)
     if (hitPlayer || hitWorld) {
-      const blockCenter = hitWorld ? blockCenterBeforeEntry(skull.position, position) : undefined
+      const entry = hitWorld ? blockEntry(skull.position, position) : Result.succeed(undefined)
+      if (Result.isFailure(entry)) return Result.fail(entry.failure)
       explosions.push({
-        position,
-        ...(blockCenter === undefined ? {} : { blockCenter }),
+        position: entry.success?.position ?? position,
+        ...(entry.success === undefined ? {} : { blockCenter: entry.success.blockCenter }),
         power: skull.descriptor.explosivePower,
         destroysResistantBlocks: skull.descriptor.destroysResistantBlocks,
       })

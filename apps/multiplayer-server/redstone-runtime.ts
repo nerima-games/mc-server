@@ -15,7 +15,7 @@ import { DEFAULT_TICK_DURATION } from '@nerima-games/mc-sim'
 import { Context, Effect, Layer, Option, Result, Schema, Scope } from 'effect'
 
 import { ServerClockLayer } from './clock.js'
-import type { MultiplayerServerCore, MultiplayerServerCoreFailure } from './core.js'
+import { containerKindForBlock, type MultiplayerServerCore, type MultiplayerServerCoreFailure } from './core.js'
 
 const lampBlocks = new Set(['redstone_lamp', 'redstone_lamp_lit'] as const)
 const doorBlocks = new Set(['door', 'door_open'] as const)
@@ -65,7 +65,7 @@ const makePistonCapabilities = (): Readonly<{
           failure ??= { _tag: 'BlockCapabilityResolutionFailure', failure: capability.failure }
           return Result.succeed(true)
         }
-        return Result.succeed(capability.success)
+        return Result.succeed(capability.success || containerKindForBlock(block) !== undefined || block === 'furnace' || block === 'brewing_stand')
       },
     },
     failure: () => failure,

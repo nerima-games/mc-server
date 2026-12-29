@@ -2,6 +2,7 @@ import { Brand, Result } from 'effect'
 import fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 import { PositionAxis, position } from '@nerima-games/mc-kernel'
+import { WitherProjectileSpeed } from '@nerima-games/mc-sim'
 
 import {
   advanceWitherRuntime,
@@ -160,6 +161,22 @@ describe('wither runtime', () => {
     expect(expired.state.skulls).toHaveLength(0)
   })
 
+  it.each(['normal', 'blue'] as const)('places the %s skull explosion before the entry face', (variant) => {
+    let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 2, () => false)).state
+    const original = runtime.skulls[0]!
+    const skull = {
+      ...original,
+      position: position(PositionAxis(0.75), PositionAxis(64.5), PositionAxis(0.5)),
+      descriptor: { ...original.descriptor, variant, direction: position(PositionAxis(1), PositionAxis(0), PositionAxis(0)) },
+    }
+    const hit = valueOf(advanceWitherRuntime({ ...runtime, withers: [], skulls: [skull] }, 'overworld', { x: 100, y: 64, z: 0 }, 0.5 / skull.descriptor.speed, () => true))
+    expect(hit.explosions[0]?.position.x).toBeCloseTo(0.999999, 7)
+    expect(hit.explosions[0]!.position.x).toBeLessThan(1)
+    expect(hit.explosions[0]).toMatchObject({ position: { y: 64.5, z: 0.5 }, blockCenter: { x: 0.5, y: 64.5, z: 0.5 } })
+  })
+
   it('uses the previous cell for block destruction when a skull enters a hit block', () => {
     let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
     runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
@@ -172,13 +189,46 @@ describe('wither runtime', () => {
     }
     const state = { ...runtime, withers: [], skulls: [skull] }
     const hit = valueOf(advanceWitherRuntime(state, 'overworld', { x: 100, y: 64, z: 0 }, 0.2 / skull.descriptor.speed, () => true))
-    expect(hit.explosions[0]?.position.x).toBeCloseTo(1.1)
+    expect(hit.explosions[0]?.position.x).toBeCloseTo(0.999999, 7)
     expect(hit.explosions[0]).toMatchObject({ blockCenter: { x: 0.5, y: 64.5, z: 0.5 } })
 
     const sameCell = valueOf(advanceWitherRuntime(state, 'overworld', { x: 100, y: 64, z: 0 }, 0, () => true))
     expect(sameCell.explosions[0]).not.toHaveProperty('blockCenter')
     const playerHit = valueOf(advanceWitherRuntime(state, 'overworld', { x: 1.1, y: 63.6, z: 0.5 }, 0.2 / skull.descriptor.speed, () => false))
     expect(playerHit.explosions[0]).not.toHaveProperty('blockCenter')
+  })
+
+  it('keeps a finite collision position at the coordinate limit', () => {
+    let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 2, () => false)).state
+    const original = runtime.skulls[0]!
+    const skull = { ...original, position: position(PositionAxis(0.9), PositionAxis(Number.MAX_VALUE), PositionAxis(0.5)),
+      descriptor: { ...original.descriptor, direction: position(PositionAxis(1), PositionAxis(0), PositionAxis(0)) } }
+    const result = valueOf(advanceWitherRuntime({ ...runtime, withers: [], skulls: [skull] }, 'overworld', { x: 100, y: 64, z: 0 }, 0.2 / skull.descriptor.speed, () => true))
+    expect(result.explosions[0]?.position).toEqual({ x: 0.999999, y: Number.MAX_VALUE, z: 0.5 })
+    expect(result.explosions[0]?.blockCenter).toEqual({ x: 0.5, y: Number.MAX_VALUE, z: 0.5 })
+  })
+
+  it('returns a typed failure if collision interpolation overflows for finite positions', () => {
+    let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 2, () => false)).state
+    const original = runtime.skulls[0]!
+    const skull = {
+      ...original,
+      position: position(PositionAxis(-3 * 2 ** 970), PositionAxis(0.9), PositionAxis(0.5)),
+      descriptor: { ...original.descriptor, speed: WitherProjectileSpeed(1), direction: position(PositionAxis(1), PositionAxis(0.2 / Number.MAX_VALUE), PositionAxis(0)) },
+    }
+    const state = { ...runtime, withers: [], skulls: [skull] }
+    let collisionAt: Readonly<{ x: number; y: number; z: number }> | undefined
+    expect(isValidRuntimeState(state)).toBe(true)
+    expect(failureOf(advanceWitherRuntime(state, 'overworld', { x: 100, y: 64, z: 0 }, Number.MAX_VALUE, (_skull, at) => {
+      collisionAt = at
+      return true
+    }))).toBeInstanceOf(Brand.BrandError)
+    expect(collisionAt).toBeDefined()
+    expect(isValidPosition(collisionAt!)).toBe(true)
   })
 
   it.each([
@@ -197,6 +247,25 @@ describe('wither runtime', () => {
     }
     const result = valueOf(advanceWitherRuntime({ ...runtime, withers: [], skulls: [skull] }, 'overworld', { x: 100, y: 64, z: 0 }, 1 / skull.descriptor.speed, () => true))
     expect(result.explosions[0]?.blockCenter).toEqual(expected)
+  })
+
+  it.each([
+    [{ x: 0.1, y: 64.5, z: 0.5 }, { x: -1, y: 0, z: 0 }, { x: 0.000001, y: 64.5, z: 0.5 }, { x: 0.5, y: 64.5, z: 0.5 }],
+    [{ x: -0.9, y: 64.5, z: 0.5 }, { x: -1, y: 0, z: 0 }, { x: -0.999999, y: 64.5, z: 0.5 }, { x: -0.5, y: 64.5, z: 0.5 }],
+    [{ x: 0.9, y: 64.8, z: 0.5 }, { x: 0.8, y: 0.6, z: 0 }, { x: 1.1666666667, y: 64.999999, z: 0.5 }, { x: 1.5, y: 64.5, z: 0.5 }],
+    [{ x: 0.75, y: 64.75, z: 0.5 }, { x: 1, y: 1, z: 0 }, { x: 0.999999, y: 65, z: 0.5 }, { x: 0.5, y: 65.5, z: 0.5 }],
+  ])('uses the selected entry face from %o', (start, direction, expected, blockCenter) => {
+    let runtime = valueOf(summonRuntimeWither(initialWitherRuntimeState(), 'overworld', { x: 0, y: 64, z: 0 }))
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 10, () => false)).state
+    runtime = valueOf(advanceWitherRuntime(runtime, 'overworld', { x: 20, y: 64, z: 0 }, 2, () => false)).state
+    const original = runtime.skulls[0]!
+    const skull = { ...original, position: position(PositionAxis(start.x), PositionAxis(start.y), PositionAxis(start.z)),
+      descriptor: { ...original.descriptor, direction: position(PositionAxis(direction.x), PositionAxis(direction.y), PositionAxis(direction.z)) } }
+    const result = valueOf(advanceWitherRuntime({ ...runtime, withers: [], skulls: [skull] }, 'overworld', { x: 100, y: 64, z: 0 }, 0.5 / skull.descriptor.speed, () => true))
+    expect(result.explosions[0]?.position.x).toBeCloseTo(expected.x, 7)
+    expect(result.explosions[0]?.position.y).toBeCloseTo(expected.y, 7)
+    expect(result.explosions[0]?.position.z).toBeCloseTo(expected.z, 7)
+    expect(result.explosions[0]?.blockCenter).toEqual(blockCenter)
   })
 
   it('returns typed failures or valid results for arbitrary brand inputs', () => {

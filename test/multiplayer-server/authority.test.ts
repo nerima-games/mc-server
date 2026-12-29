@@ -2231,6 +2231,22 @@ describe('multiplayer server authoritative state', () => {
     }))
   })
 
+  it('clears inventory metadata for the client when a player dies', () => {
+    const state = initialState()
+    const enchantedBoots = { item: 'iron_boots' as const, durability: { current: 195, max: 195 }, enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(2) }] }
+    const fixture = makeFixture({
+      ...state,
+      vitals: [{ player: playerId('alice'), state: { health: 1, hunger: 2, experience: 7 } }],
+      inventories: [{ player: playerId('alice'), state: { slots: [{ item: 'iron_boots', count: 1, durability: { current: 195, max: 195 } }], selectedSlot: 0 } }],
+      anvilNames: [{ player: playerId('alice'), names: [{ slot: 0, name: 'Traveler' }] }],
+      enchantments: [{ player: playerId('alice'), seed: 42, items: [{ slot: 0, item: enchantedBoots }] }],
+    })
+    fixture.sent.length = 0
+    expect(fixture.receiveDamage({ _tag: 'PlayerDamageCommand', commandId: 'lethal-inventory-metadata', player: 'alice', world: 'world-1', expectedRevision: 4, amount: 1 }).accepted).toBe(true)
+    expect(fixture.sent.map(decodeAnvilWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerAnvilNamesDelta', player: 'alice', names: [] }))
+    expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerEnchantmentsDelta', player: 'alice', items: [] }))
+  })
+
   it('drops equipped armor with its metadata, and clears the equipment slot, when the wearer dies', () => {
     const state = initialState()
     const enchantedBoots = {
@@ -3237,7 +3253,7 @@ describe('multiplayer server authoritative state', () => {
     ['melee', witherState('world-1', 'airborne'), 1_000],
     ['explosion', witherState('world-1', 'charging'), 100],
   ] as const)('applies atomic player death handling to Wither %s damage', (_kind, wither, elapsedMs) => {
-    const fixture = makeFixture({ ...initialState(), wither })
+    const fixture = makeFixture({ ...initialState(), blocks: [], containers: [], furnaces: [], wither })
     fixture.sent.length = 0
 
     fixture.server.tick(elapsedMs)
@@ -3266,6 +3282,18 @@ describe('multiplayer server authoritative state', () => {
     fixture.server.tick(100)
 
     expect(messages(fixture.sent).some((message) => message._tag === 'PlayerVitalsDelta' || message._tag === 'EntitySpawnDelta')).toBe(false)
+  })
+
+  it('keeps local blocks and their contents when a Wither explodes in another dimension', () => {
+    const state = initialState()
+    const fixture = makeFixture({ ...state, wither: witherState('nether', 'charging') })
+
+    fixture.server.tick(100)
+
+    const saved = fixture.persisted.at(-1)
+    expect(saved?.blocks).toEqual(state.blocks)
+    expect(saved?.containers).toEqual(state.containers)
+    expect(saved?.furnaces).toEqual(state.furnaces)
   })
 
   it('applies Wither explosion damage across the full gameplay blast diameter', () => {
@@ -4860,6 +4888,19 @@ describe('multiplayer server authoritative state', () => {
     }).accepted).toBe(accepted)
   })
 
+  it.each([[5, true], [6, false]] as const)('checks facility reach at x=%i', (x, accepted) => {
+    const state = initialState()
+    const fixture = makeFixture({
+      ...state,
+      blocks: [{ at: { x, y: 65, z: 0 }, block: 'chest' }],
+      containers: [{ containerId: `overworld:${String(x)},65,0`, kind: 'chest', slots: Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null) }],
+    }, { x: 0, y: 64, z: 0.5 })
+    expect(fixture.receive({
+      _tag: 'ContainerCommand', commandId: commandId(`reach-${String(x)}`), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: 4, containerId: `world-1:${String(x)},65,0`, action: { _tag: 'open' },
+    }).accepted).toBe(accepted)
+  })
+
   it('rejects facility commands beyond authoritative reach', () => {
     const state = initialState()
     const fixture = makeFixture({
@@ -5468,6 +5509,28 @@ describe('multiplayer server authoritative state', () => {
       revision: 6,
       poweredRails: [{ at: { x: 1, y: 64, z: 0 }, powered: false }],
     })
+  })
+
+  it.each(['chest', 'shulker_box', 'dispenser', 'dropper', 'hopper', 'furnace', 'brewing_stand'] as const)('does not push stateful %s', async (block) => {
+    const at = { x: 1, y: 64, z: -1 }
+    const fixture = makeFixture({ ...initialState(), blocks: [
+      { at: { x: 0, y: 64, z: 0 }, block: 'redstone_torch' },
+      { at: { x: 1, y: 64, z: 0 }, block: 'piston' }, { at, block },
+    ], containers: [], furnaces: [] })
+    const runtime = await makeMultiplayerRedstoneRuntime([{ dimension: 'overworld', core: fixture.server }])
+    await Effect.runPromise(runtime.tick(100))
+    expect(fixture.server.readPistonCell(at)).toEqual(Result.succeed({ kind: 'block', block }))
+  })
+
+  it.each(['chest', 'shulker_box', 'dispenser', 'dropper', 'hopper', 'furnace', 'brewing_stand'] as const)('does not pull stateful %s', async (block) => {
+    const at = { x: 1, y: 64, z: -2 }
+    const fixture = makeFixture({ ...initialState(), blocks: [
+      { at: { x: 1, y: 64, z: 0 }, block: 'piston' },
+      { at: { x: 1, y: 64, z: -1 }, block: 'piston_head' }, { at, block },
+    ], containers: [], furnaces: [] })
+    const runtime = await makeMultiplayerRedstoneRuntime([{ dimension: 'overworld', core: fixture.server }])
+    await Effect.runPromise(runtime.tick(100))
+    expect(fixture.server.readPistonCell(at)).toEqual(Result.succeed({ kind: 'block', block }))
   })
 
   it('persists and broadcasts a powered sticky piston move through server authority', async () => {
