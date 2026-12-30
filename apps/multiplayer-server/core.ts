@@ -4469,9 +4469,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const shapes = blockShapesAt({
             blockPropertiesAt: () => Result.succeed(block.properties),
             blockIdAt: () => blockId,
-            blockStateAt: () => block.type === 'oak_stairs'
-              ? Result.getOrThrow(encodeBlockState(blockId, { ...Result.getOrThrow(decodeBlockState(blockId, state)), facing: 'north' }))
-              : state,
+            blockStateAt: () => state,
           }, x, y, z)
           if (Result.isFailure(shapes)) return Result.fail({ _tag: 'MovementPhysicsFailure', failure: shapes.failure })
           if (block.properties.collisionShape !== 'none' && shapes.success.some(blocksMovement)) return Result.succeed(false)
