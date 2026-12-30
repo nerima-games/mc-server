@@ -4426,6 +4426,22 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       return enter < exit
     }
+    const blocksMovement = (box: Readonly<{ minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }>): boolean => {
+      if (!intersects(box)) return false
+      const axes = [
+        { start: from.x, end: at.x, min: box.minX, max: box.maxX, lower: -width, upper: width },
+        { start: from.y, end: at.y, min: box.minY, max: box.maxY, lower: 0, upper: height },
+        { start: from.z, end: at.z, min: box.minZ, max: box.maxZ, lower: -width, upper: width },
+      ]
+      const overlap = (position: number, axis: typeof axes[number]): number =>
+        Math.max(0, Math.min(position + axis.upper, axis.max) - Math.max(position + axis.lower, axis.min))
+      if (!axes.every((axis) => overlap(axis.start, axis) > epsilon)) return true
+      return axes.some((axis) => {
+        const middle = (axis.min + axis.max - axis.lower - axis.upper) / 2
+        const maximumAt = Math.max(Math.min(axis.start, axis.end), Math.min(Math.max(axis.start, axis.end), middle))
+        return overlap(maximumAt, axis) > overlap(axis.start, axis) + COLLISION_EPSILON
+      })
+    }
     const minX = Math.min(from.x, at.x) - width
     const minY = Math.min(from.y, at.y)
     const minZ = Math.min(from.z, at.z) - width
@@ -4453,10 +4469,12 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
           const shapes = blockShapesAt({
             blockPropertiesAt: () => Result.succeed(block.properties),
             blockIdAt: () => blockId,
-            blockStateAt: () => state,
+            blockStateAt: () => block.type === 'oak_stairs'
+              ? Result.getOrThrow(encodeBlockState(blockId, { ...Result.getOrThrow(decodeBlockState(blockId, state)), facing: 'north' }))
+              : state,
           }, x, y, z)
           if (Result.isFailure(shapes)) return Result.fail({ _tag: 'MovementPhysicsFailure', failure: shapes.failure })
-          if (block.properties.collisionShape !== 'none' && shapes.success.some(intersects)) return Result.succeed(false)
+          if (block.properties.collisionShape !== 'none' && shapes.success.some(blocksMovement)) return Result.succeed(false)
         }
       }
     }
