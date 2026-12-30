@@ -419,6 +419,30 @@ describe('authoritative multiplayer server core', () => {
 
   describe('movement against registry collision shapes', () => {
     type At = Readonly<{ x: number; y: number; z: number }>
+
+    it.each([
+      {
+        name: 'a closed door between sample points',
+        from: { x: 1.63, y: 64.25, z: 0.57 },
+        to: { x: 1.78, y: 64.25, z: 0.48 },
+        blocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'door', state: { facing: 'north', half: 'lower', hinge: 'left', open: false, powered: false } }],
+      },
+      {
+        name: 'a cauldron wall between sample points',
+        from: { x: 2.20, y: 65.26, z: 0.50 },
+        to: { x: 2.54, y: 64.85, z: 0.50 },
+        blocks: [
+          { at: { x: 2, y: 64, z: 0 }, block: 'cauldron' },
+          { at: { x: 2, y: 67, z: 0 }, block: 'door', state: { facing: 'west', half: 'lower', hinge: 'left', open: false, powered: false } },
+        ],
+      },
+    ])('rejects crossing $name', ({ from, to, blocks }) => {
+      const fixture = makeFixture(() => null, 6_000, from, 'clear', 'overworld', { metadata: { blocks } })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: to, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(false)
+      expect(fixture.server.snapshot().players[0]?.at).toEqual(from)
+    })
     /** Alice walks `steps` in order from (0, 64, 0) in a world holding `block` across the x = 2 plane at y = 64. */
     const walk = (block: string, steps: ReadonlyArray<At>): ReadonlyArray<boolean> => {
       const fixture = makeFixture(({ x, y }) => x === 2 && y === 64 ? block : null)
