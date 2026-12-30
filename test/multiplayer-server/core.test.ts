@@ -105,7 +105,7 @@ const makeFixture = (
   initialWeather: 'clear' | 'rain' | 'thunder' = 'clear',
   dimension: Dimension = 'overworld',
   options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse'> & Readonly<{
-    metadata?: Partial<Pick<MultiplayerServerState, 'inventories' | 'vitals' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects' | 'enderDragon'>>
+    metadata?: Partial<Pick<MultiplayerServerState, 'blocks' | 'inventories' | 'vitals' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects' | 'enderDragon'>>
   }> = {},
 ) => {
   const { metadata, ...serverOptions } = options
@@ -421,6 +421,41 @@ describe('authoritative multiplayer server core', () => {
         }).accepted
       })
     }
+
+    it('allows the open part of a door while rejecting its panel', () => {
+      const fixture = makeFixture(() => null, 6_000, { x: 2.5, y: 64, z: -1 }, 'clear', 'overworld', {
+        staticBlocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'door_open' }],
+      })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 1.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(true)
+      fixture.advanceTime(1_000)
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.1, y: 64, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(false)
+    })
+
+    it('uses the saved state of a door with the same block id', () => {
+      const walkThroughDoor = (open: boolean): boolean => {
+        const fixture = makeFixture(() => null, 6_000, { x: 2.5, y: 64, z: -1 }, 'clear', 'overworld', {
+          metadata: { blocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'door', state: { facing: 'north', half: 'lower', hinge: 'left', open, powered: false } }] },
+        })
+        fixture.connect('socket-a')
+        fixture.receive('socket-a', join('alice'))
+        return fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64, z: 1.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted
+      }
+      expect(walkThroughDoor(true)).toBe(true)
+      expect(walkThroughDoor(false)).toBe(false)
+    })
+
+    it('allows movement inside a cauldron without crossing its walls', () => {
+      const fixture = makeFixture(() => null, 6_000, { x: 2.5, y: 64.3, z: 0.5 }, 'clear', 'overworld', {
+        staticBlocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'cauldron' }],
+      })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.52, y: 64.3, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(true)
+      fixture.advanceTime(1_000)
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 4, y: 64.3, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(false)
+    })
 
     it.each([
       'water', 'lava', 'torch', 'ladder', 'cobweb', 'sapling', 'dandelion', 'poppy', 'brown_mushroom', 'red_mushroom',
