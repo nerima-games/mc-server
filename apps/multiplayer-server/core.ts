@@ -3017,6 +3017,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
   const decideCommand = (message: AuthoritativeCommand): CommandDecision => {
     const inventory = inventories.get(message.player)
     if (inventory === undefined) return { accepted: false, reason: 'resource-not-found' }
+    if ((message._tag === 'ToggleLeverCommand' || message._tag === 'InsertEyeIntoEndPortalFrameCommand'
+      || message._tag === 'IgniteTntCommand' || message._tag === 'BucketUseCommand' || message._tag === 'EntityPickupCommand')
+      && (vitals.get(message.player)?.health ?? 0) <= 0) return { accepted: false, reason: 'invalid-command' }
     const rejectBlockRead = (failure: MultiplayerServerCoreFailure): CommandDecision => ({
       accepted: false,
       reason: 'invalid-command',
@@ -5081,6 +5084,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       if (Result.isFailure(nextWitherRevision)) return rejectWitherCoreFailure(nextWitherRevision.failure)
       if (command._tag === 'SummonWither') {
         if (command.dimension !== worldId) return { accepted: false, reason: 'wrong-world' }
+        if ((vitals.get(cachePlayer)?.health ?? 0) <= 0) return rejectWither('invalid-command')
         const actor = players.get(cachePlayer)
         const hasIntegerPosition = Number.isInteger(command.position.x)
           && Number.isInteger(command.position.y)

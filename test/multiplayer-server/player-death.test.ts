@@ -1,6 +1,7 @@
 import { CommandId, decodeFrame, encodeFrame, EntityId, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
-import { Result, Schema } from 'effect'
-import { EncodedBlockStateSchema } from '@nerima-games/mc-kernel'
+import { Option, Result, Schema } from 'effect'
+import { BlockAxis, EncodedBlockStateSchema } from '@nerima-games/mc-kernel'
+import { END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, nearestStrongholdSite, NoiseSeed } from '@nerima-games/mc-worldgen'
 import { describe, expect, it } from 'vitest'
 
 import { makeMultiplayerServerCore, type MultiplayerServerState } from '../../apps/multiplayer-server/core'
@@ -16,7 +17,7 @@ const world = WorldId.make('world-1')
 const bed = { x: 0, y: 64, z: 1 }
 const poison = { type: 'poison', amplifier: 0, remainingSecs: 45, pulseClockSecs: 0 } as const
 
-const fixture = (metadata: Partial<MultiplayerServerState> = {}) => {
+const fixture = (metadata: Partial<MultiplayerServerState> = {}, spawnAt = { x: 0, y: 64, z: 0 }) => {
   const initialState: MultiplayerServerState = {
     revision: 0, blocks: [], inventories: [], vitals: [], timeWeather: { timeOfDay: 13_000, weather: 'clear' },
     containers: [], furnaces: [], villagerTrades: [], ...metadata,
@@ -24,8 +25,8 @@ const fixture = (metadata: Partial<MultiplayerServerState> = {}) => {
   const saves: Array<MultiplayerServerState> = [initialState]
   const server = Result.getOrThrow(makeMultiplayerServerCore({
     worldId: world, dimension: 'overworld', seed: 42, allowedBlocks: new Set(['bed']),
-    bounds: { minX: -10, maxX: 10, minY: 0, maxY: 100, minZ: -10, maxZ: 10 },
-    spawnAt: { x: 0, y: 64, z: 0 }, chunkSource: floorTerrain(0, 'air', [{ at: bed, block: 'bed' }]),
+    bounds: { minX: spawnAt.x - 10, maxX: spawnAt.x + 10, minY: 0, maxY: 100, minZ: spawnAt.z - 10, maxZ: spawnAt.z + 10 },
+    spawnAt, chunkSource: floorTerrain(0, 'air', [{ at: bed, block: 'bed' }]),
     parts: makeMultiplayerServerCoreParts(), initialState, onStateChanged: (saved) => saves.push(saved),
   }))
   const frames: Array<WireText> = []
@@ -33,7 +34,7 @@ const fixture = (metadata: Partial<MultiplayerServerState> = {}) => {
     server.receive(String(player), Result.getOrThrow(encodeFrame(message, replicatedOwners)))
   const join = (player: PlayerId): void => {
     server.connect(String(player), (frame) => { if (player === alice) frames.push(frame) })
-    expect(send(player, { _tag: 'PlayerJoin', player, name: PlayerName.make(String(player)), at: { x: 0, y: 64, z: 0 } }).accepted).toBe(true)
+    expect(send(player, { _tag: 'PlayerJoin', player, name: PlayerName.make(String(player)), at: spawnAt }).accepted).toBe(true)
   }
   const respawn = (player: PlayerId) => send(player, {
     _tag: 'PlayerVitalsCommand', commandId: CommandId.make(`respawn-${String(player)}`), player, world,
@@ -189,6 +190,82 @@ describe('world changes while dead', () => {
     expect(f.server.snapshot().revision).toBe(revision)
     expect(f.respawn(alice).accepted).toBe(true)
     expect(f.send(alice, command).accepted).toBe(true)
+  })
+})
+
+describe('commands while dead', () => {
+  it.each([
+    ['bucket', 'water_bucket', { x: 0, y: 65, z: -2 }, 'stone'],
+    ['ignite', 'fire_charge', { x: 1, y: 64, z: 0 }, 'tnt'],
+    ['lever', 'bed', { x: 1, y: 64, z: 0 }, 'lever'],
+  ] as const)('refuses %s until respawn', (kind, item, at, block) => {
+    const f = fixture({ ...dead(alice), blocks: [{ at, block }], inventories: [{ player: alice, state: {
+      selectedSlot: 0, slots: [{ item, count: 1 }, ...Array.from({ length: 35 }, () => null)],
+    } }] })
+    f.join(alice)
+    const send = (id: string) => {
+      const header = { commandId: CommandId.make(id), player: alice, world, expectedRevision: f.server.snapshot().revision }
+      return f.send(alice, kind === 'bucket' ? { ...header, _tag: 'BucketUseCommand' }
+        : kind === 'ignite' ? { ...header, _tag: 'IgniteTntCommand', at }
+          : { ...header, _tag: 'ToggleLeverCommand', lever: at })
+    }
+    const before = f.server.snapshot()
+    expect(send(`dead-${kind}`).accepted).toBe(false)
+    expect(f.server.snapshot()).toEqual(before)
+    expect(f.respawn(alice).accepted).toBe(true)
+    expect(send(`alive-${kind}`).accepted).toBe(true)
+  })
+
+  it('refuses inserting an ender eye until respawn', () => {
+    const site = Option.getOrThrow(nearestStrongholdSite(NoiseSeed(42), BlockAxis(0), BlockAxis(0)))
+    const center = endPortalCenterForStronghold(site)
+    const offset = END_PORTAL_FRAME_OFFSETS[0]!
+    const frame = { x: center.x + offset.dx, y: center.y, z: center.z + offset.dz }
+    const f = fixture({ ...dead(alice), blocks: [{ at: frame, block: 'end_portal_frame' }], inventories: [{ player: alice, state: {
+      selectedSlot: 0, slots: [{ item: 'eye_of_ender', count: 1 }, ...Array.from({ length: 35 }, () => null)],
+    } }] }, frame)
+    f.join(alice)
+    const send = (id: string) => f.send(alice, { _tag: 'InsertEyeIntoEndPortalFrameCommand', commandId: CommandId.make(id),
+      player: alice, world, expectedRevision: f.server.snapshot().revision, frame })
+    const before = f.server.snapshot()
+    expect(send('dead-eye').accepted).toBe(false)
+    expect(f.server.snapshot()).toEqual(before)
+    expect(f.respawn(alice).accepted).toBe(true)
+    expect(send('alive-eye').accepted).toBe(true)
+  })
+
+  it('refuses summoning a wither until respawn', () => {
+    const blocks = [
+      { at: { x: 0, y: 64, z: 0 }, block: 'soul_sand' },
+      ...[-1, 0, 1].map((x) => ({ at: { x, y: 65, z: 0 }, block: 'soul_sand' })),
+      ...[-1, 0, 1].map((x) => ({ at: { x, y: 66, z: 0 }, block: 'wither_skeleton_skull' })),
+    ]
+    const f = fixture({ ...dead(alice), blocks })
+    f.join(alice)
+    const send = (requestId: string) => f.server.receive('alice', JSON.stringify({ _tag: 'WitherCommand', command: {
+      _tag: 'SummonWither', actor: 'alice', requestId, expectedRevision: 0, dimension: 'world-1', position: { x: 1, y: 66, z: 0 },
+    } }) as WireText)
+    const before = f.server.snapshot()
+    expect(send('dead-wither').accepted).toBe(false)
+    expect(f.server.snapshot()).toEqual(before)
+    expect(f.respawn(alice).accepted).toBe(true)
+    expect(send('alive-wither').accepted).toBe(true)
+  })
+
+  it('refuses picking up death drops until respawn', () => {
+    const f = fixture({ inventories: [{ player: alice, state: { selectedSlot: 0,
+      slots: [{ item: 'water_bucket', count: 1 }, ...Array.from({ length: 35 }, () => null)] } }] })
+    f.join(alice)
+    f.kill(alice)
+    const drop = f.saves.at(-1)?.entities?.find((entity) => entity._tag === 'item-drop')
+    if (drop === undefined) throw new Error('missing death drop')
+    const send = (id: string) => f.send(alice, { _tag: 'EntityPickupCommand', commandId: CommandId.make(id),
+      player: alice, world, expectedRevision: f.server.snapshot().revision, entityId: drop.entityId })
+    const before = f.server.snapshot()
+    expect(send('dead-pickup').accepted).toBe(false)
+    expect(f.server.snapshot()).toEqual(before)
+    expect(f.respawn(alice).accepted).toBe(true)
+    expect(send('alive-pickup').accepted).toBe(true)
   })
 })
 
