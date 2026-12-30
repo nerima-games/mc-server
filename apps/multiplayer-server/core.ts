@@ -30,7 +30,7 @@ import {
   type SurvivalEvent,
 } from '@nerima-games/mx-multiplayer'
 import { itemStackFromUnknown, maxStackCountForStack, BlockStateFacingSchema, type BlockStateFacing, itemStackEqualsIgnoringCount, AIR_BLOCK_ID, WorldWriteBatchSchema, BlockPositionSchema, EncodedBlockStateSchema, defaultBlockState, blockStateDefinitionOf, type EncodedBlockState, decodeBlockState, encodeBlockState, type BlockStateCodecFailure, type BlockStateValues, type WorldWriteBatch, type WorldWriteCommit, type WorldWriteConflict, type WorldWriteInvalidBatch, type WorldWriteChunkUnavailable, type WorldRevision, type DimensionRevision, WorldIdSchema, DimensionIdSchema, blockIdOf, blockPosition, blockTypeOfId, BlockAxis, BlockId, chunkCoordOfBlock, CHUNK_SIZE_XZ, resolvedBlockOfId, type ResolvedBlock, localCoordOfBlock, type ChunkCoord, DeltaTimeSecs, EnchantmentLevel, EntityHealthPoints, EntityKind, EntitySerial, isBlockType, isItemType, foodDefinitionOf, itemIdOf, itemTypeOfId, maxStackCountOfItem, PositionAxis, propertyOfBlockId, RandomSeed, SimulationTick, StackCount, type ItemId, type ItemType, type Position } from '@nerima-games/mc-kernel'
-import { aabbOfCollisionShape, blockAABB, centreOfFoot, collidesWith, entityAABB, FootY, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
+import { blockAABB, blockShapesAt, CONTACT_EPSILON, PLAYER_HALF_HEIGHT, PLAYER_HALF_WIDTH } from '@nerima-games/mc-physics'
 import { ContainerSlotSchema, applyRedstoneHostEvents, type RedstoneWorldRuntimeService, type RedstoneHostLookup, type RedstoneHostWritePort, PistonBlockOffsetSchema, pistonPositionAt, validatePistonPlan, type PistonCellRead, type PistonMovementPlan } from '@nerima-games/mx-redstone'
 import { blockIndex, readBlock, type Chunk, type ChunkWithBlockStates, CHUNK_HEIGHT, CHUNK_VOLUME, END_PORTAL_FRAME_OFFSETS, endPortalCenterForStronghold, getBlockAt, nearestStrongholdSite, NoiseSeed as WorldgenNoiseSeed, type ChunkSource, type ChunkStoreApi, type ChunkStoreError, type ChunkPersistenceError, type Dimension, type ChunkBiomeType, type ReadonlyChunkWithBlockStates } from '@nerima-games/mc-worldgen'
 import { countEnchantmentTableBookshelves, advanceFurnace, DEFAULT_TICK_DURATION, durability, durabilityForItem, HungerPoints, type Intent, EYE_LEVEL_OFFSET, containerCapacity, craftFromGrid, craftGrid, equipmentItem, ExperienceLevel, explosionBlockOf, forwardVector, isValidDurabilityForItem, itemStack, levelForTotalExperience, planExplosion, raycastArrowBlock, STARTER_RECIPES, witherSkullProjectile, type WitherSkullProjectileDescriptor, targetBlockFromPlayerPose, TotalExperience, totalExperienceAtLevel, type BlockTarget, type FurnaceFailure as SimFurnaceFailure, type FurnaceState as SimFurnaceState, type WorldCommitCoordinatorError, type ReplicatedWorldDelta, type ReplicatedOwnerChange, type ContainerStoredStack, type Container, type ContainerStorageSnapshot, type ContainerStorageServiceApi, type HopperServiceApi, type ContainerStorageServiceFailure, ContainerStorageSnapshotSchema, containerStorageOwnerRegistration, hopperOwnerRegistration, CONTAINER_STORAGE_REPLICATED_OWNER_ID, type ReplicatedOwnerCandidate } from '@nerima-games/mc-sim'
@@ -336,6 +336,7 @@ export type MultiplayerServerCoreFailure =
   | Readonly<{ _tag: 'PositionOutsideAddressableCells'; subject: 'entity' | 'player' | 'wither' | 'wither-skull' | 'eye-of-ender-recovery'; id: string; at: Readonly<{ x: number; y: number; z: number }> }>
   | Readonly<{ _tag: 'PistonHeadOffsetFailure'; failure: PistonHeadOffsetFailure }>
   | Readonly<{ _tag: 'GeneratedBlockReadFailure'; failure: GeneratedBlockReadFailure }>
+  | Readonly<{ _tag: 'MovementPhysicsFailure'; failure: ResultFailure<ReturnType<typeof blockShapesAt>> }>
   | Readonly<{ _tag: 'InvalidServerTickDuration'; elapsedMs: number }>
   | Readonly<{ _tag: 'SurvivalHungerFailure'; failure: SurvivalHungerError }>
   | Readonly<{ _tag: 'FoodUseFailure'; failure: InvalidFoodItemId }>
@@ -4397,28 +4398,81 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     return Result.map(Result.flatMap(blockAt(at), obstacleOf), (obstacle) => obstacle?.properties.collisionShape ?? 'none')
   }
 
-  const isPlayerPositionPassable = (at: PlayerSnapshot['at']): Result.Result<boolean, MultiplayerServerCoreFailure> => {
-    const body = Result.gen(function* () {
-      const feet = yield* positionFromNumbers(at.x, at.y, at.z)
-      const centreY = yield* centreOfFoot(yield* FootY.result(feet.y), PLAYER_HALF_HEIGHT)
-      return yield* entityAABB(feet.x, centreY, feet.z, PLAYER_HALF_WIDTH, PLAYER_HALF_HEIGHT)
-    })
-    if (Result.isFailure(body)) return Result.succeed(false)
-    const { minX, minY, minZ, maxX, maxY, maxZ } = body.success
+  const isPlayerPathPassable = (from: PlayerSnapshot['at'], at: PlayerSnapshot['at']): Result.Result<boolean, MultiplayerServerCoreFailure> => {
+    if (Result.isFailure(positionFromNumbers(from.x, from.y, from.z)) || Result.isFailure(positionFromNumbers(at.x, at.y, at.z))) return Result.succeed(false)
+    const width = Number(PLAYER_HALF_WIDTH)
+    const height = Number(PLAYER_HALF_HEIGHT) * 2
+    const epsilon = Number(CONTACT_EPSILON)
+    const intersects = (box: Readonly<{ minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }>): boolean => {
+      if (box.maxX - box.minX <= epsilon || box.maxY - box.minY <= epsilon || box.maxZ - box.minZ <= epsilon) return false
+      let enter = 0
+      let exit = 1
+      for (const [start, end, min, max] of [
+        [from.x, at.x, box.minX - width + epsilon, box.maxX + width - epsilon],
+        [from.y, at.y, box.minY - height + epsilon, box.maxY - epsilon],
+        [from.z, at.z, box.minZ - width + epsilon, box.maxZ + width - epsilon],
+      ]) {
+        if (start === undefined || end === undefined || min === undefined || max === undefined) return false
+        const delta = end - start
+        if (delta === 0) {
+          if (start <= min || start >= max) return false
+          continue
+        }
+        const a = (min - start) / delta
+        const b = (max - start) / delta
+        enter = Math.max(enter, Math.min(a, b))
+        exit = Math.min(exit, Math.max(a, b))
+        if (enter >= exit) return false
+      }
+      return enter < exit
+    }
+    const blocksMovement = (box: Readonly<{ minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }>): boolean => {
+      if (!intersects(box)) return false
+      const axes = [
+        { start: from.x, end: at.x, min: box.minX, max: box.maxX, lower: -width, upper: width },
+        { start: from.y, end: at.y, min: box.minY, max: box.maxY, lower: 0, upper: height },
+        { start: from.z, end: at.z, min: box.minZ, max: box.maxZ, lower: -width, upper: width },
+      ]
+      const overlap = (position: number, axis: typeof axes[number]): number =>
+        Math.max(0, Math.min(position + axis.upper, axis.max) - Math.max(position + axis.lower, axis.min))
+      if (!axes.every((axis) => overlap(axis.start, axis) > epsilon)) return true
+      return axes.some((axis) => {
+        const middle = (axis.min + axis.max - axis.lower - axis.upper) / 2
+        const maximumAt = Math.max(Math.min(axis.start, axis.end), Math.min(Math.max(axis.start, axis.end), middle))
+        return overlap(maximumAt, axis) > overlap(axis.start, axis) + COLLISION_EPSILON
+      })
+    }
+    const minX = Math.min(from.x, at.x) - width
+    const minY = Math.min(from.y, at.y)
+    const minZ = Math.min(from.z, at.z) - width
+    const maxX = Math.max(from.x, at.x) + width
+    const maxY = Math.max(from.y, at.y) + height
+    const maxZ = Math.max(from.z, at.z) + width
     for (let x = Math.floor(minX); x <= Math.floor(maxX); x += 1) {
       for (let y = Math.floor(minY); y <= Math.floor(maxY); y += 1) {
         for (let z = Math.floor(minZ); z <= Math.floor(maxZ); z += 1) {
-          const cell = Result.all([BlockAxis.result(x), BlockAxis.result(y), BlockAxis.result(z)])
-          if (Result.isFailure(cell)) return Result.succeed(false)
-          const touchesCell = Result.map(blockAABB(...cell.success), (cube) => collidesWith(body.success, cube))
-          if (Result.isFailure(touchesCell)) return Result.succeed(false)
-          if (!touchesCell.success) continue
-          const shape = collisionShapeAt({ x, y, z })
-          if (Result.isFailure(shape)) return Result.fail(shape.failure)
-          const box = aabbOfCollisionShape(shape.success)
-          if (box === null) continue
-          const collides = Result.map(blockAABB(...cell.success, box), (block) => collidesWith(body.success, block))
-          if (Result.isFailure(collides) || collides.success) return Result.succeed(false)
+          const axes = Result.all([BlockAxis.result(x), BlockAxis.result(y), BlockAxis.result(z)])
+          if (Result.isFailure(axes)) return Result.succeed(false)
+          const cube = blockAABB(...axes.success)
+          if (Result.isFailure(cube)) return Result.succeed(false)
+          if (!intersects(cube.success)) continue
+          const position = { x, y, z }
+          if (!isInBounds(position)) return Result.succeed(false)
+          const cell = world.readCell(position)
+          if (Result.isFailure(cell)) return Result.fail(cell.failure)
+          const { block: blockId, state } = cell.success
+          if (blockId === AIR_BLOCK_ID) continue
+          const resolved = resolvedBlockOfId(blockId)
+          if (Result.isFailure(resolved)) return Result.fail({ _tag: 'BlockRegistryFailure', failure: resolved.failure })
+          if (resolved.success === undefined) return Result.fail({ _tag: 'UnresolvedBlockId', blockId })
+          const block = resolved.success
+          const shapes = blockShapesAt({
+            blockPropertiesAt: () => Result.succeed(block.properties),
+            blockIdAt: () => blockId,
+            blockStateAt: () => state,
+          }, x, y, z)
+          if (Result.isFailure(shapes)) return Result.fail({ _tag: 'MovementPhysicsFailure', failure: shapes.failure })
+          if (block.properties.collisionShape !== 'none' && shapes.success.some(blocksMovement)) return Result.succeed(false)
         }
       }
     }
@@ -4457,10 +4511,10 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
     // A step up or down turns a corner between two reports, so the straight line can cut through the edge it cleared.
     const from = player.at
     for (const corner of [at, { x: from.x, y: at.y, z: from.z }, { x: at.x, y: from.y, z: at.z }]) {
-      const toCorner = isMovementPathPassable(from, corner, isPlayerPositionPassable)
+      const toCorner = isPlayerPathPassable(from, corner)
       if (Result.isFailure(toCorner)) return Result.fail(toCorner.failure)
       if (!toCorner.success) continue
-      const fromCorner = isMovementPathPassable(corner, at, isPlayerPositionPassable)
+      const fromCorner = isPlayerPathPassable(corner, at)
       if (Result.isFailure(fromCorner) || fromCorner.success) return fromCorner
     }
     return Result.succeed(false)
