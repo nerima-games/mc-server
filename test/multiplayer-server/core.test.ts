@@ -436,7 +436,7 @@ describe('authoritative multiplayer server core', () => {
           { at: { x: 2, y: 67, z: 0 }, block: 'door', state: { facing: 'west', half: 'lower', hinge: 'left', open: false, powered: false } },
         ],
       },
-    ])('rejects crossing $name', ({ from, to, blocks }) => {
+    ] satisfies ReadonlyArray<{ name: string; from: At; to: At; blocks: MultiplayerServerState['blocks'] }>)('rejects crossing $name', ({ from, to, blocks }) => {
       const fixture = makeFixture(() => null, 6_000, from, 'clear', 'overworld', { metadata: { blocks } })
       fixture.connect('socket-a')
       fixture.receive('socket-a', join('alice'))
