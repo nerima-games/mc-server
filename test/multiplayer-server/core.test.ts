@@ -407,6 +407,16 @@ describe('authoritative multiplayer server core', () => {
     expect(fixture.server.snapshot().players[0]?.at).toEqual({ x: 0, y: 64, z: 0 })
   })
 
+  it('rejects a long movement through multiple walls even when its endpoint is clear', () => {
+    const fixture = makeFixture(({ x, y, z }) => (x === 1 || x === 3) && y === 64 && z === 0 ? 'stone' : null)
+    fixture.connect('socket-a')
+    fixture.receive('socket-a', join('alice'))
+    expect(fixture.receive('socket-a', {
+      _tag: 'PlayerMove', player: playerId('alice'), at: { x: 4.5, y: 64, z: 0 }, facing: { yawRadians: 0, pitchRadians: 0 },
+    })).toEqual({ accepted: false, reason: 'invalid-movement' })
+    expect(fixture.server.snapshot().players[0]?.at).toEqual({ x: 0, y: 64, z: 0 })
+  })
+
   describe('movement against registry collision shapes', () => {
     type At = Readonly<{ x: number; y: number; z: number }>
     /** Alice walks `steps` in order from (0, 64, 0) in a world holding `block` across the x = 2 plane at y = 64. */
