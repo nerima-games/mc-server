@@ -2297,24 +2297,28 @@ describe('multiplayer server authoritative state', () => {
       state: expect.objectContaining({ equipment: expect.objectContaining({ feet: null }) }),
     }))
 
+    expect(fixture.receive({
+      _tag: 'PlayerVitalsCommand', commandId: commandId('respawn-boots'), player: playerId('alice'),
+      world: worldId('world-1'), expectedRevision: drop.revision, action: 'respawn',
+    }).accepted).toBe(true)
     fixture.sent.length = 0
     expect(fixture.receive({
       _tag: 'EntityPickupCommand',
       commandId: commandId('pickup-boots'),
       player: playerId('alice'),
       world: worldId('world-1'),
-      expectedRevision: drop.revision,
+      expectedRevision: drop.revision + 1,
       entityId: drop.entity.entityId,
     }).accepted).toBe(true)
     // The dropped boots carry their name and enchantment back into a real inventory
     // slot on pickup — the strongest available proof the metadata was not discarded
     // when the armor was dropped, rather than merely absent from the drop's own stack.
     expect(fixture.sent.map(decodeAnvilWireMessage)).toContainEqual({
-      _tag: 'PlayerAnvilNamesDelta', world: 'world-1', revision: drop.revision + 1, player: 'alice',
+      _tag: 'PlayerAnvilNamesDelta', world: 'world-1', revision: drop.revision + 2, player: 'alice',
       names: [{ slot: 0, name: 'Traveler' }],
     })
     expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual({
-      _tag: 'PlayerEnchantmentsDelta', world: 'world-1', revision: drop.revision + 1, player: 'alice', seed: 42,
+      _tag: 'PlayerEnchantmentsDelta', world: 'world-1', revision: drop.revision + 2, player: 'alice', seed: 42,
       items: [{ slot: 0, item: enchantedBoots }],
     })
   })
