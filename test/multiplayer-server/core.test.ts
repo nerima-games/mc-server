@@ -420,6 +420,39 @@ describe('authoritative multiplayer server core', () => {
   describe('movement against registry collision shapes', () => {
     type At = Readonly<{ x: number; y: number; z: number }>
 
+    it('allows escaping an overlapping block while rejecting deeper penetration and another block', () => {
+      const from = { x: 1.75, y: 64, z: 0.5 }
+      const move = (at: At, addOtherBlock = false): boolean => {
+        const fixture = makeFixture(({ x, y, z }) => y === 64 && z === 0 && (x === 2 || (addOtherBlock && x === 0)) ? 'stone' : null, 6_000, from)
+        fixture.connect('socket-a')
+        fixture.receive('socket-a', join('alice'))
+        const result = fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at, facing: { yawRadians: 0, pitchRadians: 0 } })
+        expect(fixture.server.snapshot().players[0]?.at).toEqual(result.accepted ? at : from)
+        return result.accepted
+      }
+      expect(move({ x: 1.55, y: 64, z: 0.5 })).toBe(true)
+      expect(move({ x: 1.85, y: 64, z: 0.5 })).toBe(false)
+      expect(move({ x: 0.5, y: 64, z: 0.5 }, true)).toBe(false)
+    })
+
+    it.each([
+      { facing: 'north', high: { x: 2.5, z: 0.15 }, low: { x: 2.5, z: 0.85 } },
+      { facing: 'south', high: { x: 2.5, z: 0.85 }, low: { x: 2.5, z: 0.15 } },
+      { facing: 'east', high: { x: 2.85, z: 0.5 }, low: { x: 2.15, z: 0.5 } },
+      { facing: 'west', high: { x: 2.15, z: 0.5 }, low: { x: 2.85, z: 0.5 } },
+    ] satisfies ReadonlyArray<{ facing: 'north' | 'south' | 'east' | 'west'; high: { x: number; z: number }; low: { x: number; z: number } }>)('distinguishes the high and low sides of $facing stairs', ({ facing, high, low }) => {
+      const descend = ({ x, z }: { x: number; z: number }): boolean => {
+        const fixture = makeFixture(() => null, 6_000, { x, y: 65.5, z }, 'clear', 'overworld', {
+          metadata: { blocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'oak_stairs', state: { facing, half: 'bottom', shape: 'straight', waterlogged: false } }] },
+        })
+        fixture.connect('socket-a')
+        fixture.receive('socket-a', join('alice'))
+        return fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x, y: 64.6, z }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted
+      }
+      expect(descend(high)).toBe(false)
+      expect(descend(low)).toBe(true)
+    })
+
     it.each([
       {
         name: 'a closed door between sample points',
