@@ -21,7 +21,7 @@ export type EnchantingCommandResult = Readonly<{
   revision: number
 } & (
   | { accepted: true; reason?: never }
-  | { accepted: false; reason: 'stale-revision' | 'unauthorized-player' | 'wrong-world' | 'invalid-command' | 'no-item' | 'invalid-item' | 'incompatible-item' | 'conflicting-enchantment' | 'insufficient-level' | 'insufficient-lapis' | 'bookshelf-count-mismatch' }
+  | { accepted: false; reason: 'stale-revision' | 'unauthorized-player' | 'wrong-world' | 'invalid-command' | 'no-item' | 'invalid-item' | 'incompatible-item' | 'conflicting-enchantment' | 'insufficient-level' | 'insufficient-lapis' | 'bookshelf-count-mismatch' | 'inventory-full' }
 )>
 
 export interface PlayerEnchantmentsDelta {
@@ -63,7 +63,7 @@ const isSeed = (value: unknown): value is number =>
 const isReason = (value: unknown): value is Extract<EnchantingCommandResult, { accepted: false }>['reason'] =>
   value === 'stale-revision' || value === 'unauthorized-player' || value === 'wrong-world' || value === 'invalid-command'
   || value === 'no-item' || value === 'invalid-item' || value === 'incompatible-item' || value === 'conflicting-enchantment'
-  || value === 'insufficient-level' || value === 'insufficient-lapis' || value === 'bookshelf-count-mismatch'
+  || value === 'insufficient-level' || value === 'insufficient-lapis' || value === 'bookshelf-count-mismatch' || value === 'inventory-full'
 
 const decodeItems = (value: unknown): PlayerEnchantmentsDelta['items'] | undefined => {
   if (!Array.isArray(value) || value.length > ENCHANTING_SLOT_COUNT) return undefined

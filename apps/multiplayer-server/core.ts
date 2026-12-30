@@ -4921,6 +4921,9 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         return rejectEnchanting(reason)
       }
       if (outcome.state.item === null) return rejectEnchanting('no-item')
+      const splitBook = stack.item === 'book' && stack.count > 1
+      const outputSlot = splitBook ? inventory.slots.findIndex((candidate) => candidate === null) : command.slot
+      if (outputSlot < 0) return rejectEnchanting('inventory-full')
       const experienceLevelResult = ExperienceLevel.result(outcome.state.playerLevel)
       if (Result.isFailure(experienceLevelResult)) {
         return rejectEnchanting('invalid-command', 'invalid-command', {
@@ -4941,9 +4944,16 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         remainingLapis -= consumed
       }
       if (remainingLapis !== 0) return rejectEnchanting('insufficient-lapis')
+      if (stack.item === 'book') {
+        inventory.slots[command.slot] = splitBook ? { ...stack, count: stack.count - 1 } : { item: 'enchanted_book', count: 1 }
+        if (splitBook) inventory.slots[outputSlot] = { item: 'enchanted_book', count: 1 }
+        inventory.durability[outputSlot] = null
+      }
       current.seed = outcome.state.seed
-      current.items.set(command.slot, outcome.state.item)
+      current.items.set(outputSlot, outcome.state.item)
       enchantments.set(playerId, current)
+      const bookName = splitBook ? anvilNames.get(playerId)?.get(command.slot) : undefined
+      if (bookName !== undefined) anvilNames.get(playerId)?.set(outputSlot, bookName)
       playerVitals.experience = updatedTotalExperience
       // revisionAfter(1) succeeded before the lapis was consumed, and nothing has advanced the revision since.
       Result.getOrThrow(advanceRevision())
@@ -4952,6 +4962,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       notifyStateChanged()
       broadcast({ _tag: 'PlayerInventoryDelta', world: presence.world, revision, player: playerId, state: inventorySnapshot(inventory) })
       broadcast({ _tag: 'PlayerVitalsDelta', world: presence.world, revision, player: playerId, state: vitalsSnapshot(playerVitals) })
+      if (bookName !== undefined) sendAnvil(client, anvilNamesDelta(playerId))
       sendEnchanting(client, enchantmentsDelta(playerId))
       sendEnchanting(client, result)
       return { accepted: true, message: enchantingMessage }
