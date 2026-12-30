@@ -18,10 +18,11 @@ type Model = {
   disk: number[]
   busy: boolean[]
   queue: number[]
+  persisted: boolean[]
 }
 type Edge = { from: string; to: string; action: string }
 type Graph = { initial: string; nodes: Array<{ id: string; state: Model }>; edges: Edge[] }
-type PackedState = [number[], number[], number[], number[], number[], number[], number[], boolean[], number[], ...unknown[]]
+type PackedState = [number[], number[], number[], number[], number[], number[], number[], boolean[], number[], boolean[], ...unknown[]]
 type PackedGraph = { initial: string; nodes: Array<[string, PackedState]>; edges: Array<[string, string, string]> }
 
 const realms = ['overworld', 'nether', 'end'] as const
@@ -69,8 +70,8 @@ const readGraph = (path: string, compressed: boolean): Graph => {
   const packed: PackedGraph = JSON.parse((compressed ? gunzipSync(bytes) : bytes).toString('utf8'))
   return {
     initial: packed.initial,
-    nodes: packed.nodes.map(([id, [live, latest, pending, writing, arrived, departed, disk, busy, queue]]) => ({
-      id, state: { live, latest, pending, writing, arrived, departed, disk, busy, queue },
+    nodes: packed.nodes.map(([id, [live, latest, pending, writing, arrived, departed, disk, busy, queue, persisted]]) => ({
+      id, state: { live, latest, pending, writing, arrived, departed, disk, busy, queue, persisted },
     })),
     edges: packed.edges.map(([from, to, action]) => ({ from, to, action })),
   }
@@ -211,11 +212,16 @@ it.each(batches)('replays TLC graph edges in batch %# against the persistence im
                 if (realm === undefined) throw new Error(`No matching request for ${edge.from} -> ${edge.to}`)
                 persistence.request(realm, snapshot(before.live[i] ?? empty))
               } else if (action === 'WriteFinish') {
-                const i = realms.findIndex((_, candidate) => before.writing[candidate] !== idle && after.writing[candidate] === idle && after.arrived[candidate] === before.writing[candidate])
+                const i = realms.findIndex((_, candidate) => !before.persisted[candidate] && after.persisted[candidate])
                 const realm = realms[i]
                 const write = realm === undefined ? undefined : active.get(realm)
                 if (realm === undefined || write === undefined) throw new Error('Missing active write')
                 disk[realm] = write.value
+              } else if (action === 'Notify') {
+                const i = realms.findIndex((_, candidate) => before.persisted[candidate] && !after.persisted[candidate])
+                const realm = realms[i]
+                const write = realm === undefined ? undefined : active.get(realm)
+                if (realm === undefined || write === undefined) throw new Error('Missing persisted write')
                 active.delete(realm)
                 write.finish()
               } else if (action === 'Crash') {

@@ -68,7 +68,7 @@ const addScalars = (result, fields) => {
 
 const parseState = (label) => {
   const fields = Object.fromEntries(label.split('\n').map(field))
-  const result = { busy: parseBusy(fields.busy), queue: parseQueue(fields.queue) }
+  const result = { busy: parseBusy(fields.busy), persisted: parseBusy(fields.persisted), queue: parseQueue(fields.queue) }
   addTuples(result, fields)
   addScalars(result, fields)
   if (Object.keys(fields).length !== Object.keys(result).length) {
@@ -128,7 +128,7 @@ const selectInitial = (initial, candidate) => {
 const serialize = (initial, nodes, edges) => {
   const orderedNodes = [...nodes].sort(([left], [right]) => left.localeCompare(right, 'en')).map(([id, state]) => [id, [
     state.live, state.latest, state.pending, state.writing, state.arrived, state.departed, state.disk,
-    state.busy, state.queue, state.moves, state.crashes, state.high, state.running, state.restarted,
+    state.busy, state.queue, state.persisted, state.moves, state.crashes, state.high, state.running, state.restarted,
   ]])
   edges.sort((left, right) => left.from.localeCompare(right.from, 'en') || left.to.localeCompare(right.to, 'en') || left.action.localeCompare(right.action, 'en'))
   const orderedEdges = edges.map(({ action, from, to }) => [from, to, action])

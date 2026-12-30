@@ -7,9 +7,9 @@ Empty == -1
 Idle == -2
 Maximum(s) == CHOOSE n \in s : \A m \in s : n >= m
 
-VARIABLES live, latest, pending, writing, arrived, busy, queue, departed, disk,
+VARIABLES live, latest, pending, writing, persisted, arrived, busy, queue, departed, disk,
           moves, crashes, running, high, restarted
-vars == <<live, latest, pending, writing, arrived, busy, queue, departed, disk,
+vars == <<live, latest, pending, writing, persisted, arrived, busy, queue, departed, disk,
           moves, crashes, running, high, restarted>>
 
 Init ==
@@ -18,6 +18,7 @@ Init ==
   /\ disk = live
   /\ pending = [r \in Realms |-> Idle]
   /\ writing = [r \in Realms |-> Idle]
+  /\ persisted = [r \in Realms |-> FALSE]
   /\ arrived = [r \in Realms |-> Idle]
   /\ busy = [r \in Realms |-> FALSE]
   /\ queue = <<>>
@@ -31,7 +32,7 @@ Move(from, to) ==
   /\ live' = [live EXCEPT ![to] = live[from] + 1, ![from] = Empty]
   /\ moves' = moves + 1
   /\ restarted' = FALSE
-  /\ UNCHANGED <<latest, pending, writing, arrived, busy, queue, departed, disk, crashes, running, high>>
+  /\ UNCHANGED <<latest, pending, writing, persisted, arrived, busy, queue, departed, disk, crashes, running, high>>
 
 Request(r) ==
   /\ running
@@ -44,7 +45,7 @@ Request(r) ==
         /\ pending' = [pending EXCEPT ![r] = IF busy[r] THEN value ELSE Idle]
         /\ writing' = [writing EXCEPT ![r] = IF busy[r] THEN @ ELSE value]
         /\ busy' = [busy EXCEPT ![r] = TRUE]
-  /\ UNCHANGED <<live, arrived, queue, disk, moves, crashes, running, high, restarted>>
+  /\ UNCHANGED <<live, persisted, arrived, queue, disk, moves, crashes, running, high, restarted>>
 
 WriteStart(r) ==
   /\ running /\ Len(queue) > 0 /\ busy[r] /\ writing[r] = Idle /\ arrived[r] = Idle
@@ -54,16 +55,22 @@ WriteStart(r) ==
         /\ busy' = [busy EXCEPT ![r] = ~closing \/ pending[r] # Idle]
         /\ queue' = IF ~closing /\ pending[r] = Idle THEN Append(Tail(queue), r + 6) ELSE Tail(queue)
         /\ pending' = [pending EXCEPT ![r] = Idle]
-  /\ UNCHANGED <<live, latest, arrived, departed, disk, moves, crashes, running, high, restarted>>
+  /\ UNCHANGED <<live, latest, persisted, arrived, departed, disk, moves, crashes, running, high, restarted>>
 
 WriteFinish(r) ==
-  /\ running /\ writing[r] # Idle
+  /\ running /\ writing[r] # Idle /\ ~persisted[r]
   /\ disk' = [disk EXCEPT ![r] = writing[r]]
   /\ high' = IF writing[r] > high THEN writing[r] ELSE high
+  /\ persisted' = [persisted EXCEPT ![r] = TRUE]
+  /\ UNCHANGED <<live, latest, pending, writing, arrived, busy, queue, departed, moves, crashes, running, restarted>>
+
+Notify(r) ==
+  /\ running /\ persisted[r]
   /\ arrived' = [arrived EXCEPT ![r] = writing[r]]
   /\ writing' = [writing EXCEPT ![r] = Idle]
+  /\ persisted' = [persisted EXCEPT ![r] = FALSE]
   /\ queue' = Append(queue, r)
-  /\ UNCHANGED <<live, latest, pending, busy, departed, moves, crashes, running, restarted>>
+  /\ UNCHANGED <<live, latest, pending, busy, departed, disk, moves, crashes, running, high, restarted>>
 
 Release(r) ==
   /\ running /\ arrived[r] # Idle /\ Len(queue) > 0 /\ Head(queue) = r
@@ -74,12 +81,12 @@ Release(r) ==
         /\ busy' = [s \in Realms |-> IF s \in released THEN TRUE ELSE busy[s]]
   /\ arrived' = [arrived EXCEPT ![r] = Idle]
   /\ queue' = Append(Tail(queue), r + 3)
-  /\ UNCHANGED <<live, latest, disk, moves, crashes, running, high, restarted>>
+  /\ UNCHANGED <<live, latest, persisted, disk, moves, crashes, running, high, restarted>>
 
 Crash ==
   /\ running /\ crashes < MaxCrashes
   /\ running' = FALSE /\ crashes' = crashes + 1 /\ restarted' = FALSE
-  /\ UNCHANGED <<live, latest, pending, writing, arrived, busy, queue, departed, disk, moves, high>>
+  /\ UNCHANGED <<live, latest, pending, writing, persisted, arrived, busy, queue, departed, disk, moves, high>>
 
 Restart ==
   /\ ~running
@@ -93,6 +100,7 @@ Restart ==
   /\ latest' = live'
   /\ pending' = [r \in Realms |-> Idle]
   /\ writing' = [r \in Realms |-> Idle]
+  /\ persisted' = [r \in Realms |-> FALSE]
   /\ arrived' = [r \in Realms |-> Idle]
   /\ busy' = [r \in Realms |-> FALSE]
   /\ queue' = <<>>
@@ -104,6 +112,7 @@ Next == \/ \E a, b \in Realms : Move(a, b)
         \/ \E r \in Realms : Request(r)
         \/ \E r \in Realms : WriteStart(r)
         \/ \E r \in Realms : WriteFinish(r)
+        \/ \E r \in Realms : Notify(r)
         \/ \E r \in Realms : Release(r)
         \/ Crash
         \/ Restart

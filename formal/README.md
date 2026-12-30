@@ -13,9 +13,9 @@ The model records the pending and active write for each realm, the last requeste
 state, retained departure records, and the order of promise continuations. A
 request starts a write immediately when its writer is idle. A completed write
 can release retained records only after its injected promise resolves. The model
-combines the filesystem rename and completion notification into one transition.
-In production, the promise can resolve after the rename, so notifications for
-different realms can arrive in a different order from the renames.
+separates the filesystem rename from completion notification. Other actions can
+occur between them, and notifications for different realms can arrive in a
+different order from the renames.
 
 The checked-in graphs use two realms and smaller bounds than the main model.
 One covers one move and one crash; the other covers two moves and no crashes.
