@@ -1,0 +1,40 @@
+name: Realm model comparison probe
+
+on:
+  push:
+    branches: [takeokunn-realm-comparison-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - model: main
+            revision: da6c5650d966c895ec9599c1040b6b5236e9379f
+          - model: changed
+            revision: 69ca5987cf41cf3199b871bdc36ea6c7d752df86
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: ./.github/actions/nix-setup
+        with:
+          cachix-cache: ${{ vars.CACHIX_CACHE }}
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - name: Check ${{ matrix.model }} model
+        working-directory: formal
+        shell: bash
+        run: |
+          set +e
+          nix develop ..#formal --command timeout 300 tlc -fp 0 -workers 2 -config Realm.cfg Realm.tla | tee "$RUNNER_TEMP/tlc.log"
+          result=${PIPESTATUS[0]}
+          echo "Model: ${{ matrix.model }}; TLC exit code: $result"
+          grep -E 'distinct states (found|generated)' "$RUNNER_TEMP/tlc.log" | tail -1
+          exit "$result"
