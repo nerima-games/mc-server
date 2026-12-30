@@ -1,5 +1,20 @@
 # @nerima-games/mc-server
 
+## 0.7.0
+
+### Minor Changes
+
+- Validate enchanting table bookshelf counts against the server world and use item-specific offers.
+  Protocol 15 requires clients and servers to update together.
+
+### Patch Changes
+
+- Reject block and fluid mutations and item pickup while the player is dead.
+
+- Preserve enchanted books and their enchantments through multiplayer and saved state.
+
+- Model delayed realm persistence notifications after durable writes.
+
 ## 0.6.1
 
 ### Patch Changes
