@@ -5622,6 +5622,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
         return { accepted: true, message }
       case 'BlockPlace': {
         if (message.world !== undefined && message.world !== worldId) return rejectMutation(client, message, 'unauthorized-player', 'wrong-world')
+        if ((vitals.get(message.player)?.health ?? 0) <= 0) return rejectMutation(client, message, 'unauthorized-player', 'invalid-mutation')
         const blockId = isBlockType(message.block) ? blockIdOf(message.block) : Option.none()
         if (Option.isNone(blockId)) return rejectMutation(client, message, 'unknown-block')
         const { at, block: placedBlock } = placeBlockIntent(message, blockId.value)
@@ -5686,6 +5687,7 @@ export const makeMultiplayerServerCore = (options: MultiplayerServerOptions): Re
       }
       case 'BlockBreak': {
         if (message.world !== undefined && message.world !== worldId) return rejectMutation(client, message, 'unauthorized-player', 'wrong-world')
+        if ((vitals.get(message.player)?.health ?? 0) <= 0) return rejectMutation(client, message, 'unauthorized-player', 'invalid-mutation')
         const at = breakBlockIntent(message)
         if (!isInBounds(at)) return rejectMutation(client, message, 'out-of-bounds')
         const player = players.get(message.player)

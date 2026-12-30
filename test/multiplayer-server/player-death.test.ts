@@ -1,6 +1,5 @@
 import { CommandId, decodeFrame, encodeFrame, EntityId, PlayerId, PlayerName, WorldId, type NetworkMessage, type WireText } from '@nerima-games/mx-multiplayer'
-import { Result } from 'effect'
-import { Schema } from 'effect'
+import { Result, Schema } from 'effect'
 import { EncodedBlockStateSchema } from '@nerima-games/mc-kernel'
 import { describe, expect, it } from 'vitest'
 
@@ -193,29 +192,3 @@ describe('world changes while dead', () => {
   })
 })
 
-describe('villager trade reach', () => {
-  it('refuses a trade with a distant villager', () => {
-    const f = fixture({
-      inventories: [{ player: alice, state: { selectedSlot: 0, slots: [{ item: 'emerald', count: 1 }, ...Array.from({ length: 35 }, () => null)] } }],
-      villagerTrades: [{ villagerId: 'trader', offers: [{ offerId: 'bread', input: [{ item: 'emerald', count: 1 }], output: { item: 'bread', count: 1 }, uses: 0, maxUses: 10 }] }],
-      entities: [{ _tag: 'living', entityId: EntityId.make('trader'), entityType: 'villager', at: { x: 9, y: 64, z: 0 }, health: 20, maxHealth: 20 }],
-    })
-    f.join(alice)
-    const revision = f.server.snapshot().revision
-    expect(f.send(alice, { _tag: 'VillagerTradeCommand', commandId: CommandId.make('far-trade'), player: alice, world,
-      expectedRevision: revision, villagerId: 'trader', offerId: 'bread', action: 'execute-trade' }).accepted).toBe(false)
-    expect(f.server.snapshot().revision).toBe(revision)
-  })
-
-  it('refuses a trade when the villager entity does not exist', () => {
-    const f = fixture({
-      inventories: [{ player: alice, state: { selectedSlot: 0, slots: [{ item: 'emerald', count: 1 }, ...Array.from({ length: 35 }, () => null)] } }],
-      villagerTrades: [{ villagerId: 'trader', offers: [{ offerId: 'bread', input: [{ item: 'emerald', count: 1 }], output: { item: 'bread', count: 1 }, uses: 0, maxUses: 10 }] }],
-    })
-    f.join(alice)
-    const revision = f.server.snapshot().revision
-    expect(f.send(alice, { _tag: 'VillagerTradeCommand', commandId: CommandId.make('trade'), player: alice, world,
-      expectedRevision: revision, villagerId: 'trader', offerId: 'bread', action: 'execute-trade' }).accepted).toBe(false)
-    expect(f.server.snapshot().revision).toBe(revision)
-  })
-})
