@@ -3230,6 +3230,80 @@ describe('multiplayer server authoritative state', () => {
     expect(fixture.server.snapshot()).toEqual(before)
   })
 
+  it('enchants a book into an enchanted book and accepts its wire metadata', () => {
+    const delta = { _tag: 'PlayerEnchantmentsDelta', world: 'world-1', revision: 5, player: 'alice', seed: 42, items: [{ slot: 0, item: { item: 'enchanted_book', durability: null, enchantments: [{ id: 'protection', level: 1 }] } }] }
+    expect(decodeEnchantingWireMessage(JSON.stringify(delta) as WireText)).toEqual(delta)
+  })
+
+  it('enchants a book into an enchanted book and loads its saved metadata', () => {
+    const state = initialState()
+    const item = { item: 'enchanted_book' as const, durability: null, enchantments: [{ id: 'protection' as const, level: EnchantmentLevel(1) }] }
+    const fixture = makeFixture({ ...state, enchantments: [{ player: playerId('alice'), seed: 42, items: [{ slot: 0, item }] }] })
+    expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual({ _tag: 'PlayerEnchantmentsDelta', world: 'world-1', revision: 4, player: 'alice', seed: 42, items: [{ slot: 0, item }] })
+  })
+
+  it('enchants a book into an enchanted book and preserves its metadata after reload', () => {
+    const state = initialState()
+    const table = { x: 0, y: 64, z: 1 }
+    const fixture = makeFixture({
+      ...state, blocks: [{ at: table, block: 'enchanting_table' }],
+      inventories: [{ player: playerId('alice'), state: { slots: [
+        { item: 'book', count: 1 }, { item: 'lapis_lazuli', count: 3 }, null,
+      ], selectedSlot: 0 } }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
+    })
+    const command: EnchantingCommand = { _tag: 'EnchantingCommand', commandId: 'enchant-book', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: table, bookshelfCount: 0 }
+    expect(fixture.receiveEnchanting(command).accepted).toBe(true)
+    const saved = fixture.persisted[0]
+    expect(saved?.inventories?.[0]?.state.slots[0]).toMatchObject({ item: 'enchanted_book', count: 1 })
+    expect(saved?.enchantments?.[0]?.items[0]).toMatchObject({ slot: 0, item: { item: 'enchanted_book', enchantments: expect.arrayContaining([expect.objectContaining({ id: expect.any(String), level: expect.any(Number) })]) } })
+    expect(saved).toBeDefined()
+    if (saved === undefined) throw new Error('Expected persisted state')
+    expect(makeFixture(saved).sent.map(decodeEnchantingWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerEnchantmentsDelta', items: saved.enchantments?.[0]?.items }))
+  })
+
+  it('enchants one book from a stack into an empty slot and preserves its metadata after reload', () => {
+    const table = { x: 0, y: 64, z: 1 }
+    const fixture = makeFixture({
+      ...initialState(), blocks: [{ at: table, block: 'enchanting_table' }],
+      inventories: [{ player: playerId('alice'), state: { slots: [
+        { item: 'book', count: 3 }, { item: 'lapis_lazuli', count: 3 }, null,
+      ], selectedSlot: 0 } }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
+      anvilNames: [{ player: playerId('alice'), names: [{ slot: 0, name: 'Library' }] }],
+    })
+    expect(fixture.receiveEnchanting({ _tag: 'EnchantingCommand', commandId: 'stacked-book', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: table, bookshelfCount: 0 }).accepted).toBe(true)
+    const saved = fixture.persisted[0]
+    expect(saved?.inventories?.[0]?.state.slots[0]).toMatchObject({ item: 'book', count: 2 })
+    expect(saved?.inventories?.[0]?.state.slots[2]).toMatchObject({ item: 'enchanted_book', count: 1 })
+    expect(saved?.anvilNames?.[0]?.names).toEqual(expect.arrayContaining([{ slot: 0, name: 'Library' }, { slot: 2, name: 'Library' }]))
+    expect(fixture.sent.map(decodeAnvilWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerAnvilNamesDelta', names: expect.arrayContaining([{ slot: 2, name: 'Library' }]) }))
+    expect(saved?.enchantments?.[0]?.items).toEqual([expect.objectContaining({ slot: 2, item: expect.objectContaining({ item: 'enchanted_book', enchantments: expect.arrayContaining([expect.objectContaining({ id: expect.any(String), level: expect.any(Number) })]) }) })])
+    if (saved === undefined) throw new Error('Expected persisted state')
+    expect(makeFixture(saved).sent.map(decodeEnchantingWireMessage)).toContainEqual(expect.objectContaining({ _tag: 'PlayerEnchantmentsDelta', items: saved.enchantments?.[0]?.items }))
+  })
+
+  it('rejects a stacked book without an empty slot without changing state', () => {
+    const table = { x: 0, y: 64, z: 1 }
+    const state: MultiplayerServerState = {
+      ...initialState(), blocks: [{ at: table, block: 'enchanting_table' }],
+      inventories: [{ player: playerId('alice'), state: { slots: [
+        { item: 'book', count: 2 }, { item: 'lapis_lazuli', count: 3 },
+        ...Array.from({ length: 34 }, () => ({ item: 'stone' as const, count: 1 })),
+      ], selectedSlot: 0 } }],
+      vitals: [{ player: playerId('alice'), state: { health: 3, hunger: 2, experience: 1_000 } }],
+      enchantments: [{ player: playerId('alice'), seed: 42, items: [] }],
+    }
+    const fixture = makeFixture(state)
+    const control = makeFixture(state)
+    const before = fixture.server.snapshot()
+    expect(fixture.receiveEnchanting({ _tag: 'EnchantingCommand', commandId: 'full-book', player: 'alice', world: 'world-1', expectedRevision: 4, slot: 0, offer: 0, at: table, bookshelfCount: 0 }).accepted).toBe(false)
+    expect(fixture.sent.map(decodeEnchantingWireMessage)).toContainEqual({ _tag: 'EnchantingCommandResult', commandId: 'full-book', accepted: false, revision: 4, reason: 'inventory-full' })
+    expect(fixture.server.snapshot()).toEqual(before)
+    expect(fixture.persisted).toEqual([])
+    expect(wholeStateAfterObserverJoins(fixture)).toEqual(wholeStateAfterObserverJoins(control))
+  })
+
   it('authorizes enchanting with server-owned costs, metadata, and seed exactly once', () => {
     const state = initialState()
     const fixture = makeFixture({

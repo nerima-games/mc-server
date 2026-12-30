@@ -63,6 +63,7 @@ describe('enchanting wire codec', () => {
       'insufficient-level',
       'insufficient-lapis',
       'bookshelf-count-mismatch',
+      'inventory-full',
     ] as const
 
     for (const reason of reasons) {
