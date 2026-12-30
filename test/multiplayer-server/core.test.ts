@@ -12,7 +12,7 @@ import {
   type WireText,
   type WorldId,
 } from '@nerima-games/mx-multiplayer'
-import type { Dimension } from '@nerima-games/mc-worldgen'
+import { blockIndex, CHUNK_VOLUME, type Dimension } from '@nerima-games/mc-worldgen'
 import { brewingState, itemStack, CHEST_CONTAINER_CAPACITY } from '@nerima-games/mc-sim'
 import { AIR_BLOCK_ID, blockIdOf, EncodedBlockStateSchema, EnchantmentLevel, itemStackFromUnknown } from '@nerima-games/mc-kernel'
 import { Option, Result, Schema } from 'effect'
@@ -104,7 +104,7 @@ const makeFixture = (
   spawnAt: { x: number; y: number; z: number } = { x: 0, y: 64, z: 0 },
   initialWeather: 'clear' | 'rain' | 'thunder' = 'clear',
   dimension: Dimension = 'overworld',
-  options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse'> & Readonly<{
+  options: Pick<MultiplayerServerOptions, 'staticBlocks' | 'onEndPortalUse' | 'onNetherPortalUse' | 'bounds'> & Partial<Pick<MultiplayerServerOptions, 'parts'>> & Readonly<{
     metadata?: Partial<Pick<MultiplayerServerState, 'blocks' | 'inventories' | 'vitals' | 'anvilNames' | 'enchantments' | 'containers' | 'furnaces' | 'brewingStands' | 'witherRevision' | 'statusEffects' | 'enderDragon'>>
   }> = {},
 ) => {
@@ -489,6 +489,96 @@ describe('authoritative multiplayer server core', () => {
       expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.52, y: 64.3, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(true)
       fixture.advanceTime(1_000)
       expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 4, y: 64.3, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(false)
+    })
+
+    it.each([
+      { x: 1, y: 64.3, z: 0.5 }, { x: 4, y: 64.3, z: 0.5 },
+      { x: 2.5, y: 64.3, z: -1 }, { x: 2.5, y: 64.3, z: 2 },
+    ])('rejects fast movement through cauldron wall toward $x,$z', (at) => {
+      const from = { x: 2.5, y: 64.3, z: 0.5 }
+      const fixture = makeFixture(() => null, 6_000, from, 'clear', 'overworld', {
+        staticBlocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'cauldron' }],
+      })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(false)
+      expect(fixture.server.snapshot().players[0]?.at).toEqual(from)
+    })
+
+    it('allows entry into a cauldron from above', () => {
+      const fixture = makeFixture(() => null, 6_000, { x: 2.5, y: 65.3, z: 0.5 }, 'clear', 'overworld', {
+        staticBlocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'cauldron' }],
+      })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 2.5, y: 64.3, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(true)
+    })
+
+    it.each([{ layers: 2, accepted: true }, { layers: 4, accepted: false }] satisfies ReadonlyArray<{ layers: 2 | 4; accepted: boolean }>)('uses snow layer count $layers in movement', ({ layers, accepted }) => {
+      const fixture = makeFixture(() => null, 6_000, { x: 0, y: 64.25, z: 0.5 }, 'clear', 'overworld', {
+        metadata: { blocks: [{ at: { x: 2, y: 64, z: 0 }, block: 'snow', state: { layers } }] },
+      })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 4, y: 64.25, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(accepted)
+    })
+
+    it('allows movement alongside a wall when the body only touches its face', () => {
+      const fixture = makeFixture(({ x, y, z }) => x === 2 && y === 64 && z === 0 ? 'stone' : null, 6_000, { x: 1.7, y: 64, z: -1 })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 1.7, y: 64, z: 2 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(true)
+    })
+
+    it.each(['north', 'south', 'east', 'west'] satisfies ReadonlyArray<'north' | 'south' | 'east' | 'west'>)('checks entry, landing and head contact with %s stairs', (facing) => {
+      const stairs = (y: number, half: 'bottom' | 'top') => ({
+        metadata: { blocks: [{ at: { x: 2, y, z: 0 }, block: 'oak_stairs', state: { facing, half, shape: 'straight' as const, waterlogged: false } }] },
+      })
+      const move = (from: At, at: At, y: number, half: 'bottom' | 'top'): boolean => {
+        const fixture = makeFixture(() => null, 6_000, from, 'clear', 'overworld', stairs(y, half))
+        fixture.connect('socket-a')
+        fixture.receive('socket-a', join('alice'))
+        return fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted
+      }
+      expect(move({ x: 0, y: 65, z: 0.5 }, { x: 4, y: 65, z: 0.5 }, 64, 'bottom')).toBe(true)
+      expect(move({ x: 2.5, y: 66, z: 0.5 }, { x: 2.5, y: 65, z: 0.5 }, 64, 'bottom')).toBe(true)
+      expect(move({ x: 2.5, y: 66, z: 0.5 }, { x: 2.5, y: 64.9, z: 0.5 }, 64, 'bottom')).toBe(false)
+      expect(move({ x: 2.5, y: 64.4, z: 0.5 }, { x: 2.5, y: 65.5, z: 0.5 }, 67, 'top')).toBe(false)
+    })
+
+    it('rejects movement outside the configured world boundary', () => {
+      const from = { x: 9.5, y: 64, z: 0.5 }
+      const fixture = makeFixture(() => null, 6_000, from)
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      expect(fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 11.5, y: 64, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } }).accepted).toBe(false)
+      expect(fixture.server.snapshot().players[0]?.at).toEqual(from)
+    })
+
+    it.each(['unavailable', 'invalid-state'] satisfies ReadonlyArray<'unavailable' | 'invalid-state'>)('rejects movement into a chunk with %s', (failure) => {
+      const baseParts = makeMultiplayerServerCoreParts()
+      const from = { x: 14, y: 64, z: 0.5 }
+      const fixture = makeFixture(({ x, y, z }) => x === 16 && y === 64 && z === 0 ? 'door' : null, 6_000, from, 'clear', 'overworld', {
+        bounds: { minX: -10, maxX: 30, minY: 0, maxY: 100, minZ: -10, maxZ: 10 },
+        parts: {
+          ...baseParts,
+          generateChunk: (source, coord) => {
+            if (coord.cx !== 1) return baseParts.generateChunk(source, coord)
+            if (failure === 'unavailable') return Result.fail({ _tag: 'BlockStateCodecFailure', reason: 'invalid-encoded-value' })
+            return Result.map(baseParts.generateChunk(source, coord), (chunk) => {
+              const states = new Uint32Array(CHUNK_VOLUME)
+              states[blockIndex(0, 64, 0)] = 0xffffffff
+              return { ...chunk, blockStates: states }
+            })
+          },
+        },
+      })
+      fixture.connect('socket-a')
+      fixture.receive('socket-a', join('alice'))
+      const result = fixture.receive('socket-a', { _tag: 'PlayerMove', player: playerId('alice'), at: { x: 16.5, y: 64, z: 0.5 }, facing: { yawRadians: 0, pitchRadians: 0 } })
+      expect(result.accepted).toBe(false)
+      expect(result).toHaveProperty('failure')
+      expect(fixture.server.snapshot().players[0]?.at).toEqual(from)
     })
 
     it.each([
