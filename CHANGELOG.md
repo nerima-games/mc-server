@@ -1,5 +1,15 @@
 # @nerima-games/mc-server
 
+## 0.7.1
+
+### Patch Changes
+
+- Validate multiplayer player movement against stateful and compound block collision shapes.
+
+- Update the WebSocket dependency to address security advisories.
+
+- Update the WebSocket dependency to address security advisories.
+
 ## 0.7.0
 
 ### Minor Changes
